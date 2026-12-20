@@ -12,7 +12,9 @@ class Motor {
 	constructor() {
 		this.pronto = new Promise<void>((ok) => {
 			try {
-				this.worker = new Worker("motor.js");
+				// mesmo endereço do <script> do motor (com a versão), para não pegar cópia velha do cache
+				const tag = document.querySelector('script[src^="motor.js"]') as HTMLScriptElement;
+				this.worker = new Worker(tag ? tag.src : "motor.js");
 				const t = setTimeout(() => { this.usarPagina(); ok(); }, 20000);
 				this.worker.onmessage = (e: MessageEvent) => {
 					const d = e.data;

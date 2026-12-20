@@ -88,7 +88,8 @@
 
   if (ehWorker) {
     try {
-      importScripts('https://cdn.jsdelivr.net/npm/@jscad/modeling@2.12.5/dist/jscad-modeling.min.js', 'core.js');
+      const c = new URLSearchParams(self.location.search).get('c');
+      importScripts('https://cdn.jsdelivr.net/npm/@jscad/modeling@2.12.5/dist/jscad-modeling.min.js', 'core.js' + (c ? '?v=' + c : ''));
       preparar();
     } catch (e) { falha = String(e && e.message || e); }
     self.onmessage = e => {
