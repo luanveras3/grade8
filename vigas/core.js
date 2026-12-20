@@ -358,7 +358,7 @@
       };
     }
 
-    return { calcular, Viga, Suporte };
+    return { calcular, Viga, Suporte, construirSpec, malha, perfilCruz };
   }
 
   // ------------------------------------------------------------------

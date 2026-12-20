@@ -41,6 +41,20 @@ class Handles implements Renderer {
 	private box: WireframeBox;
 
 	private fullSize: boolean = true;
+
+	// Grade8: referencial da parte ativa (local -> mundo). O cursor trabalha na grade dela.
+	private frame: Matrix4 = Matrix4.getIdentity();
+	private frameInv: Matrix4 = Matrix4.getIdentity();
+
+	public setFrame(frame: Matrix4) {
+		this.frame = frame;
+		this.frameInv = frame.invert();
+		this.updateTransforms();
+	}
+
+	private toLocal(ray: Ray): Ray {
+		return new Ray(this.frameInv.transformPoint(ray.point), this.frameInv.transformDirection(ray.direction).normalized());
+	}
 	private orientation: Orientation = Orientation.X;
 	private size: Vector3;
 
@@ -114,19 +128,22 @@ class Handles implements Renderer {
 	}
 
 	public updateTransforms() {
+		if (!this.position || !this.size) {
+			return;
+		}
 		this.xPositive.transform = Quaternion.euler(new Vector3(0, -90, 0)).toMatrix()
-			.times(Matrix4.getTranslation(this.position.plus(new Vector3(this.size.x * HANDLE_DISTANCE, 0, 0))));
+			.times(Matrix4.getTranslation(this.position.plus(new Vector3(this.size.x * HANDLE_DISTANCE, 0, 0)))).times(this.frame);
 		this.xNegative.transform = Quaternion.euler(new Vector3(0, 90, 0)).toMatrix()
-			.times(Matrix4.getTranslation(this.position.plus(new Vector3(this.size.x * -HANDLE_DISTANCE, 0, 0))));
+			.times(Matrix4.getTranslation(this.position.plus(new Vector3(this.size.x * -HANDLE_DISTANCE, 0, 0)))).times(this.frame);
 		this.yPositive.transform = Quaternion.euler(new Vector3(90, 0, 0)).toMatrix()
-			.times(Matrix4.getTranslation(this.position.plus(new Vector3(0, this.size.y * HANDLE_DISTANCE, 0))));
+			.times(Matrix4.getTranslation(this.position.plus(new Vector3(0, this.size.y * HANDLE_DISTANCE, 0)))).times(this.frame);
 		this.yNegative.transform = Quaternion.euler(new Vector3(-90, 0, 0)).toMatrix()
-			.times(Matrix4.getTranslation(this.position.plus(new Vector3(0, this.size.y * -HANDLE_DISTANCE, 0))));
-		this.zPositive.transform = Matrix4.getTranslation(this.position.plus(new Vector3(0, 0, this.size.z * HANDLE_DISTANCE)));
+			.times(Matrix4.getTranslation(this.position.plus(new Vector3(0, this.size.y * -HANDLE_DISTANCE, 0)))).times(this.frame);
+		this.zPositive.transform = Matrix4.getTranslation(this.position.plus(new Vector3(0, 0, this.size.z * HANDLE_DISTANCE))).times(this.frame);
 		this.zNegative.transform = Quaternion.euler(new Vector3(180, 0, 0)).toMatrix()
-			.times(Matrix4.getTranslation(this.position.plus(new Vector3(0, 0, this.size.z * -HANDLE_DISTANCE))));
+			.times(Matrix4.getTranslation(this.position.plus(new Vector3(0, 0, this.size.z * -HANDLE_DISTANCE)))).times(this.frame);
 			
-		this.box.transform = Matrix4.getTranslation(this.getBlockCenter(this.block));
+		this.box.transform = Matrix4.getTranslation(this.getBlockCenter(this.block)).times(this.frame);
 		this.box.scale = this.size.times(0.5);
 	}
 
@@ -195,7 +212,7 @@ class Handles implements Renderer {
 	}
 
 	private getMouseHandle(event: MouseEvent): [Axis, number] {
-		var mouseRay = this.camera.getScreenToWorldRay(event);
+		var mouseRay = this.toLocal(this.camera.getScreenToWorldRay(event));
 		for (let axis of [Axis.X, Axis.Y, Axis.Z]) {
 			var axisRay = this.getRay(axis);
 			if (mouseRay.getDistanceToRay(axisRay) < GRAB_RADIUS) {
@@ -217,7 +234,7 @@ class Handles implements Renderer {
 
 	public onMouseMove(event: MouseEvent) {
 		if (this.grabbedAxis != Axis.None) {
-			var mouseRay = this.camera.getScreenToWorldRay(event);
+			var mouseRay = this.toLocal(this.camera.getScreenToWorldRay(event));
 			var axisRay = this.getRay(this.grabbedAxis);
 			var mousePosition = axisRay.getClosestToRay(mouseRay);
 
@@ -251,6 +268,12 @@ class Handles implements Renderer {
 
 	public getSelectedBlock(): Vector3 {
 		return this.block;
+	}
+
+	public setSelectedBlock(block: Vector3) {
+		this.block = block;
+		this.position = this.getBlockCenter(block);
+		this.updateTransforms();
 	}
 
 	public setMode(fullSize: boolean, orientation: Orientation, animate: boolean = true) {
@@ -303,7 +326,7 @@ class Handles implements Renderer {
 			handles.size = Vector3.lerp(startSize, targetSize, progress);
 			handles.updateTransforms();
 			if (animateBox) {
-				handles.box.transform = Matrix4.getTranslation(handles.position);
+				handles.box.transform = Matrix4.getTranslation(handles.position).times(handles.frame);
 			}
 			handles.camera.render();
 			if (progress < 1.0) {

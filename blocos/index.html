@@ -21,8 +21,9 @@
                 <button id="save-3mf">Salvar 3MF</button>
                 <button id="save-studio">Peça do Studio</button>
                 <button id="share">Copiar código</button>
-                <button id="clear" class="perigo">Limpar</button>
+                <button id="ver-final">Ver peça final</button>
             </div>
+            <p id="status-peca" class="fineprint" aria-live="polite"></p>
             <div class="group">
                 <span class="measurementhint">Visual</span>
                 <select id="style">
@@ -41,6 +42,26 @@
                 <input type="text" id="part-code" placeholder="part=..." spellcheck="false" autocomplete="off">
                 <button id="paste-code" class="mini">Abrir</button>
             </div>
+        </details>
+        <details id="partes" open>
+            <summary>Partes</summary>
+            <div id="lista-partes"></div>
+            <div class="part-buttons">
+                <button id="nova-blocos">+ Blocos</button>
+                <button id="nova-viga">+ Viga curva</button>
+                <button id="duplicar-parte">Duplicar</button>
+                <button id="apagar-parte" class="perigo">Apagar parte</button>
+                <button id="novo-projeto">Projeto novo</button>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Nome da parte</span>
+                <input type="text" id="nome-parte" placeholder="Parte">
+            </div>
+            <div id="painel-encaixe"></div>
+        </details>
+        <details id="painel-viga" open hidden>
+            <summary>Viga curva</summary>
+            <div id="corpo-viga"></div>
         </details>
         <details id="blockeditor" open>
             <summary>Editar bloco</summary>
@@ -94,6 +115,7 @@
             <div class="group">
                 <span class="editorhint"></span>
                 <button id="remove">Apagar bloco</button>
+                <button id="clear" class="perigo">Limpar parte</button>
             </div>
         </details>
         <details id="catalog">
@@ -210,7 +232,8 @@
 
         <details open>
             <summary>Atalhos e créditos</summary>
-            <p>Monte a peça bloco a bloco: arraste as setas coloridas para mover o cursor e escolha o tipo de cada bloco. No computador: botão direito gira, Shift ou botão do meio arrasta, a roda dá zoom. No celular: um dedo gira, dois dedos dão zoom e arrastam.</p>
+            <p>A peça é feita de <b>partes</b>. Cada parte de blocos tem a própria grade; uma parte pode ser presa num furo de outra e girada em qualquer ângulo. Na hora de salvar, as partes viram uma peça só e todos os furos são recortados de novo, para nenhum ficar tapado. A parte que você está editando aparece em verde.</p>
+            <p>Monte cada parte bloco a bloco: arraste as setas coloridas para mover o cursor e escolha o tipo de cada bloco. No computador: botão direito gira, Shift ou botão do meio arrasta, a roda dá zoom. No celular: um dedo gira, dois dedos dão zoom e arrastam.</p>
             <p>
             <table>
                 <tr>
@@ -250,6 +273,8 @@
     </div>
     <div id="toast" role="status" aria-live="polite"></div>
     
+    <script src="core.js"></script>
+    <script src="motor.js"></script>
     <script src="app.js"></script>
 </body>
 </html>

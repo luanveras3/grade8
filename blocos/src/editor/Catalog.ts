@@ -129,10 +129,7 @@ class Catalog {
 	}
 
 	private onSelectPart(item: CatalogItem, event: MouseEvent) {
-		editor.part = Part.fromString(item.string);
-		editor.updateMesh(true);
 		event.preventDefault();
-		editor.setName(item.name);
-		editor.guardar();
+		editor.carregarDoCatalogo(item.string, item.name);
 	}
 }

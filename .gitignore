@@ -1,3 +1,5 @@
+node_modules
 node_modules/
 blocos/app.js
 blocos/app.js.map
+blocos/core.js

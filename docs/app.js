@@ -1248,11 +1248,8 @@ class Catalog {
         ];
     }
     onSelectPart(item, event) {
-        editor.part = Part.fromString(item.string);
-        editor.updateMesh(true);
         event.preventDefault();
-        editor.setName(item.name);
-        editor.guardar();
+        editor.carregarDoCatalogo(item.string, item.name);
     }
 }
 class CatalogItem {
@@ -1282,6 +1279,16 @@ class Editor {
     wireframeRenderer;
     part;
     canvas;
+    // Grade8: projeto com várias partes
+    projeto;
+    motor = new Motor();
+    othersRenderer;
+    alvo = null;
+    vendoFinal = false;
+    uniao = null;
+    uniaoChave = "";
+    caixaMundo = null;
+    furoVigaEscolhido = 0;
     translation = new Vector3(0, 0, 0);
     center;
     rotationX = 45;
@@ -1296,9 +1303,8 @@ class Editor {
     measurements = new Measurements();
     previousMousePostion;
     constructor() {
-        // Grade8: a peça vem do endereço (#part=...), senão da última sessão neste navegador,
-        // senão do catálogo. Só o "#" do endereço é usado, para funcionar dentro do Claude.
-        var doEndereco = Editor.lerEndereco();
+        // Grade8: o projeto vem do endereço (#g8=... ou #part=...), senão da última sessão
+        // neste navegador, senão começa com uma Beam 7. Só o "#" do endereço é usado.
         var salvo = lerLocal();
         if (salvo && salvo.medidas) {
             for (var chave in salvo.medidas) {
@@ -1308,35 +1314,34 @@ class Editor {
             }
             this.measurements.enforceConstraints();
         }
-        try {
-            if (doEndereco != null) {
-                this.part = Part.fromString(doEndereco.peca);
-                if (doEndereco.nome) {
-                    this.setName(doEndereco.nome);
-                }
+        this.projeto = Editor.projetoDoEndereco();
+        if (this.projeto == null && salvo) {
+            try {
+                if (salvo.projeto)
+                    this.projeto = Projeto.deJSON(salvo.projeto);
+                else if (typeof salvo.peca == "string" && salvo.peca.length)
+                    this.projeto = Editor.projetoSimples(salvo.peca, salvo.nome || "");
             }
-            else if (salvo && typeof salvo.peca == "string" && salvo.peca.length) {
-                this.part = Part.fromString(salvo.peca);
-                if (salvo.nome) {
-                    this.setName(salvo.nome);
-                }
+            catch (e) {
+                this.projeto = null;
             }
         }
-        catch (e) {
-            this.part = null;
+        if (this.projeto == null) {
+            this.projeto = Editor.projetoSimples(catalog.items.filter(i => i.name == "Beam 7")[0].string, "Beam 7");
         }
-        if (this.part == null) {
-            this.part = Part.fromString(catalog.items.filter(i => i.name == "Beam 7")[0].string);
-            this.setName("Beam 7");
-        }
+        this.setName(this.projeto.nome);
+        this.sincronizarParte();
         this.displayMeasurements();
         this.editorState = new EditorState();
         this.canvas = document.getElementById('canvas');
         this.canvas.tabIndex = 0;
         this.camera = new Camera(this.canvas);
         this.partRenderer = new MeshRenderer();
-        this.partRenderer.color = new Vector3(0.67, 0.7, 0.71);
+        this.partRenderer.color = new Vector3(0.60, 0.74, 0.67);
         this.camera.renderers.push(this.partRenderer);
+        this.othersRenderer = new MeshRenderer();
+        this.othersRenderer.color = new Vector3(0.70, 0.71, 0.73);
+        this.camera.renderers.push(this.othersRenderer);
         this.wireframeRenderer = new WireframeRenderer();
         this.wireframeRenderer.enabled = false;
         this.camera.renderers.push(this.wireframeRenderer);
@@ -1377,53 +1382,96 @@ class Editor {
         document.getElementById("blockeditor").addEventListener("toggle", (event) => this.onNodeEditorClick(event));
         this.getNameTextbox().addEventListener("change", (event) => this.onPartNameChange(event));
         this.getNameTextbox().addEventListener("keyup", (event) => this.onPartNameChange(event));
+        this.iniciarPainelPartes();
+        this.atualizarPaineis();
     }
     onNodeEditorClick(event) {
-        this.handles.visible = event.srcElement.open;
+        this.atualizarCursor();
         this.camera.render();
     }
-    saveSTL() {
-        if (!this.part.blocks.any()) {
-            avisar("A peça está vazia.");
-            return;
-        }
-        salvarArquivo(nomeDeArquivo(this.getName()) + ".stl", new Uint8Array(STLExporter.createBuffer(this.part, this.measurements)));
+    async saveSTL() {
+        const r = await this.pecaUnida();
+        if (r)
+            salvarArquivo(nomeDeArquivo(this.getName()) + ".stl", stlDaUniao(r, this.getName()));
     }
-    save3MF() {
-        if (!this.part.blocks.any()) {
-            avisar("A peça está vazia.");
-            return;
-        }
-        let triangulos = STLExporter.closedTriangles(this.part, this.measurements);
-        salvarArquivo(nomeDeArquivo(this.getName()) + ".3mf", gerar3MF(triangulos, this.measurements.technicUnit, this.getName()));
+    async save3MF() {
+        const r = await this.pecaUnida();
+        if (r)
+            salvarArquivo(nomeDeArquivo(this.getName()) + ".3mf", tdmfDaUniao(r, this.getName()));
     }
-    saveStudioPart() {
-        if (!this.part.blocks.any()) {
-            avisar("A peça está vazia.");
+    async saveStudioPart() {
+        const r = await this.pecaUnida();
+        if (!r)
             return;
-        }
         let arquivo = nomeDeArquivo(this.getName()) + ".part";
-        salvarArquivo(arquivo, StudioPartExporter.createFileContent(this.part, this.measurements, this.getName(), arquivo));
+        salvarArquivo(arquivo, StudioPartExporter.conteudoDoProjeto(this.projeto, trianglesDaUniao(r, this.measurements.technicUnit), this.getName(), arquivo));
     }
-    // --- Grade8: endereço, código da peça e sessão guardada ---
-    static lerEndereco() {
-        let texto = (location.hash || "").replace(/^#/, "");
-        if (!texto.length) {
-            let busca = new URLSearchParams(location.search);
-            if (busca.has("part")) {
-                return { peca: busca.get("part"), nome: busca.get("name") || "" };
-            }
+    // Une todas as partes e recorta os furos (no motor JSCAD). Guarda o resultado até a próxima mudança.
+    async pecaUnida() {
+        const chave = this.projeto.codigo() + "|" + JSON.stringify(perfilDoEditor(this.measurements)) + "|" + this.measurements.edgeMargin;
+        if (this.uniao && this.uniaoChave == chave)
+            return this.uniao;
+        if (!this.projeto.partes.some(p => p.tipo == "viga" || p.part.blocks.any())) {
+            avisar("A peça está vazia.");
             return null;
         }
-        let p = new URLSearchParams(texto);
-        if (!p.has("part")) {
+        this.status("Unindo as partes e recortando os furos…");
+        const { pedido, transferir } = pedidoDeUniao(this.projeto, this.measurements);
+        try {
+            const r = await this.motor.chamar(pedido, transferir);
+            this.uniao = r;
+            this.uniaoChave = chave;
+            this.status("Peça unida: " + Math.round(r.volume) + " mm³ (" + (r.volume * 1.24 / 1000).toFixed(1) + " g em PLA maciço), calculada em " + (r.ms / 1000).toFixed(1) + " s.");
+            return r;
+        }
+        catch (e) {
+            this.status("");
+            avisar("Não consegui unir as partes: " + (e && e.message || e), 6000);
             return null;
         }
-        return { peca: p.get("part"), nome: p.get("name") || "" };
+    }
+    status(texto) {
+        const el = document.getElementById("status-peca");
+        if (el)
+            el.textContent = texto;
+    }
+    static projetoSimples(codigo, nome) {
+        const pr = new Projeto();
+        pr.nome = nome;
+        const p = pr.novaBlocos("Parte 1", codigo);
+        pr.ativa = p.id;
+        return pr;
+    }
+    static projetoDoTexto(texto) {
+        texto = texto.trim().replace(/^.*#/, "").replace(/^\?/, "");
+        if (!texto.length)
+            return null;
+        const g = texto.match(/(?:^|&)g8=([^&]+)/);
+        if (g)
+            return Projeto.deCodigo(g[1]);
+        const p = new URLSearchParams(texto.indexOf("=") >= 0 ? texto : "part=" + texto);
+        if (!p.has("part"))
+            return null;
+        const pr = Editor.projetoSimples(p.get("part"), p.get("name") || "");
+        if (!pr.partes[0].part.blocks.any())
+            throw new Error("vazia");
+        return pr;
+    }
+    static projetoDoEndereco() {
+        try {
+            const h = location.hash || "";
+            if (h.length > 1)
+                return Editor.projetoDoTexto(h);
+            const q = new URLSearchParams(location.search);
+            if (q.has("part"))
+                return Editor.projetoSimples(q.get("part"), q.get("name") || "");
+        }
+        catch (e) { }
+        return null;
     }
     codigoDaPeca() {
-        let nome = this.getNameTextbox().value.trim();
-        return "part=" + this.part.toString() + (nome.length ? "&name=" + encodeURIComponent(nome) : "");
+        this.projeto.nome = this.getNameTextbox().value.trim();
+        return this.projeto.codigo();
     }
     escreverEndereco() {
         try {
@@ -1432,18 +1480,26 @@ class Editor {
         catch (e) { }
     }
     loadFromAddress() {
-        let e = Editor.lerEndereco();
-        if (e == null || e.peca == this.part.toString()) {
+        const h = (location.hash || "").replace(/^#/, "");
+        if (!h.length || h == this.codigoDaPeca())
             return;
-        }
         try {
-            this.part = Part.fromString(e.peca);
-            this.setName(e.nome || "");
-            this.updateMesh(true);
+            const pr = Editor.projetoDoTexto(h);
+            if (pr)
+                this.trocarProjeto(pr);
         }
         catch (err) {
             avisar("Esse código de peça não é válido.");
         }
+    }
+    trocarProjeto(pr) {
+        this.projeto = pr;
+        this.alvo = null;
+        this.vendoFinal = false;
+        this.setName(pr.nome);
+        this.sincronizarParte();
+        this.updateMesh(true);
+        this.atualizarPaineis();
     }
     pasteCode() {
         let texto = document.getElementById("part-code").value.trim();
@@ -1451,15 +1507,11 @@ class Editor {
             avisar("Cole um código de peça no campo acima.");
             return;
         }
-        texto = texto.replace(/^.*#/, "").replace(/^\?/, "");
-        let p = new URLSearchParams(texto.indexOf("=") >= 0 ? texto : "part=" + texto);
         try {
-            let peca = Part.fromString(p.get("part") || "");
-            if (!peca.blocks.any())
-                throw new Error("vazia");
-            this.part = peca;
-            this.setName(p.get("name") || "");
-            this.updateMesh(true);
+            const pr = Editor.projetoDoTexto(texto);
+            if (!pr)
+                throw new Error("inválido");
+            this.trocarProjeto(pr);
             avisar("Peça carregada.");
         }
         catch (err) {
@@ -1474,7 +1526,8 @@ class Editor {
             if (this.measurements[k] != padrao[k])
                 medidas[k] = this.measurements[k];
         }
-        guardarLocal({ peca: this.part.toString(), nome: this.getNameTextbox().value.trim(), medidas: medidas });
+        this.projeto.nome = this.getNameTextbox().value.trim();
+        guardarLocal({ projeto: this.projeto.paraJSON(), medidas: medidas });
         let campo = document.getElementById("part-code");
         if (campo && document.activeElement != campo)
             campo.value = this.codigoDaPeca();
@@ -1490,6 +1543,10 @@ class Editor {
         }
     }
     clear() {
+        if (this.projeto.ativaParte().tipo != "blocos") {
+            avisar("Para tirar uma viga, apague a parte.");
+            return;
+        }
         this.part.blocks.clear();
         this.updateMesh();
     }
@@ -1512,6 +1569,8 @@ class Editor {
         avisar("Copie o código selecionado no campo.");
     }
     remove() {
+        if (this.projeto.ativaParte().tipo != "blocos")
+            return;
         this.part.clearBlock(this.handles.getSelectedBlock(), this.editorState.orientation);
         if (this.editorState.fullSize) {
             this.part.clearBlock(this.handles.getSelectedBlock().plus(FORWARD[this.editorState.orientation]), this.editorState.orientation);
@@ -1541,10 +1600,13 @@ class Editor {
         this.partNormalDepthRenderer.enabled = style == RenderStyle.Contour;
         this.contourEffect.enabled = style == RenderStyle.Contour;
         this.partRenderer.enabled = style != RenderStyle.Wireframe;
+        this.othersRenderer.enabled = style != RenderStyle.Wireframe;
         this.wireframeRenderer.enabled = style == RenderStyle.SolidWireframe || style == RenderStyle.Wireframe;
         this.updateMesh();
     }
     updateBlock() {
+        if (this.projeto.ativaParte().tipo != "blocos")
+            return;
         this.part.placeBlockForced(this.handles.getSelectedBlock(), new Block(this.editorState.orientation, this.editorState.type, this.editorState.rounded));
         if (this.editorState.fullSize) {
             this.part.placeBlockForced(this.handles.getSelectedBlock().plus(FORWARD[this.editorState.orientation]), new Block(this.editorState.orientation, this.editorState.type, this.editorState.rounded));
@@ -1552,18 +1614,45 @@ class Editor {
         this.updateMesh();
     }
     updateMesh(center = false) {
-        let mesh = new PartMeshGenerator(this.part, this.measurements).getMesh();
+        const pr = this.projeto, ativa = pr.ativaParte();
+        const M = pr.mundo(ativa);
+        this.vendoFinal = false;
+        let local;
+        if (ativa.tipo == "blocos") {
+            local = new PartMeshGenerator(ativa.part, this.measurements).getMesh();
+            ativa.malhaLocal = local;
+        }
+        else {
+            local = this.malhaDe(ativa);
+        }
         this.guardar();
-        if (this.partRenderer.enabled) {
-            this.partRenderer.setMesh(mesh);
+        this.uniao = null;
+        this.status("");
+        const M4 = M.matrix4();
+        this.partRenderer.transform = M4;
+        this.wireframeRenderer.transform = M4;
+        this.partRenderer.setMesh(local);
+        if (this.wireframeRenderer.enabled)
+            this.wireframeRenderer.setMesh(local);
+        const outros = [];
+        const todos = transformarMalha(local, M);
+        for (const p of pr.partes) {
+            if (p === ativa)
+                continue;
+            for (const t of transformarMalha(this.malhaDe(p), pr.mundo(p))) {
+                outros.push(t);
+                todos.push(t);
+            }
         }
-        if (this.partNormalDepthRenderer.enabled) {
-            this.partNormalDepthRenderer.setMesh(mesh);
-        }
-        if (this.wireframeRenderer.enabled) {
-            this.wireframeRenderer.setMesh(mesh);
-        }
-        var newCenter = this.part.getCenter().times(-0.5);
+        this.othersRenderer.transform = Matrix4.getIdentity();
+        this.partNormalDepthRenderer.transform = Matrix4.getIdentity();
+        this.othersRenderer.setMesh(new Mesh(outros));
+        this.partNormalDepthRenderer.setMesh(new Mesh(todos));
+        this.caixaMundo = Editor.caixa(todos);
+        this.handles.setFrame(M4);
+        this.atualizarCursor();
+        this.atualizarBotaoFinal();
+        const newCenter = (center && this.caixaMundo ? this.caixaMundo[0].plus(this.caixaMundo[1]).times(0.5) : this.centroDaAtiva()).times(-1);
         if (center) {
             this.ajustarZoom();
             this.translation = Vector3.zero();
@@ -1578,11 +1667,13 @@ class Editor {
     }
     // Grade8: enquadra a peça inteira, também em tela estreita (celular em pé).
     ajustarZoom() {
-        if (!this.part.blocks.any()) {
+        if (!this.caixaMundo) {
             return;
         }
+        const [a, b] = this.caixaMundo;
+        const tamanho = Math.max(b.x - a.x, b.y - a.y, b.z - a.z);
         let proporcao = this.canvas.clientWidth / Math.max(1, this.canvas.clientHeight);
-        this.zoom = Math.max(3, (this.part.getSize() + 2) * 0.45) / Math.min(1, proporcao);
+        this.zoom = Math.max(3, tamanho * 1.15 + 1) / Math.min(1, proporcao);
         this.camera.size = this.zoom;
     }
     getRotation() {
@@ -1744,7 +1835,7 @@ class Editor {
             'Backspace': () => this.remove(),
             'Delete': () => this.remove(),
         };
-        if (event.key in keyActions && document.activeElement == this.canvas) {
+        if (event.key in keyActions && document.activeElement == this.canvas && this.projeto.ativaParte().tipo == "blocos") {
             keyActions[event.key]();
         }
     }
@@ -1759,11 +1850,13 @@ class Editor {
         }
         this.measurements.enforceConstraints();
         this.displayMeasurements();
+        this.limparCaches();
         this.updateMesh();
     }
     resetMeasurements() {
         this.measurements = new Measurements();
         this.displayMeasurements();
+        this.limparCaches();
         this.updateMesh();
     }
     getNameTextbox() {
@@ -1778,12 +1871,420 @@ class Editor {
     }
     onPartNameChange(event) {
         var name = this.getNameTextbox().value.trim();
+        this.projeto.nome = name;
         document.title = name.length == 0 ? 'Grade8 · Blocos' : name + ' · Grade8';
         this.guardar();
     }
     setName(name) {
         document.title = name.length == 0 ? 'Grade8 · Blocos' : name + ' · Grade8';
         this.getNameTextbox().value = name;
+        if (this.projeto)
+            this.projeto.nome = name;
+    }
+    // ===================== Grade8: partes =====================
+    sincronizarParte() {
+        const a = this.projeto.ativaParte();
+        this.projeto.ativa = a.id;
+        this.part = a.tipo == "blocos" ? a.part : new Part();
+    }
+    limparCaches() {
+        for (const p of this.projeto.partes) {
+            p.malhaLocal = null;
+            p.malhaViga = null;
+        }
+    }
+    malhaDe(p) {
+        if (p.tipo == "blocos") {
+            if (!p.malhaLocal)
+                p.malhaLocal = new PartMeshGenerator(p.part, this.measurements).getMesh();
+            return p.malhaLocal;
+        }
+        if (!p.malhaViga)
+            this.pedirViga(p);
+        return p.malhaViga || new Mesh([]);
+    }
+    pedirViga(p) {
+        if (p.pedindoViga)
+            return;
+        p.pedindoViga = true;
+        const versao = p.versao;
+        const t = espessuraViga(p.viga, this.measurements);
+        const spec = JSON.parse(JSON.stringify(p.viga));
+        spec.espessura = t;
+        this.motor.chamar({ tipo: "viga", spec, pf: perfilDoEditor(this.measurements) }).then((r) => {
+            p.pedindoViga = false;
+            p.malhaViga = malhaDaViga(r.vert, r.tri, t);
+            if (versao != p.versao) {
+                p.malhaViga = null;
+                this.pedirViga(p);
+            }
+            if (this.projeto.partes.indexOf(p) >= 0)
+                this.updateMesh();
+        }, (e) => {
+            p.pedindoViga = false;
+            avisar("Não consegui desenhar a viga: " + (e && e.message || e), 6000);
+        });
+    }
+    static caixa(tris) {
+        if (!tris.length)
+            return null;
+        let a = [Infinity, Infinity, Infinity], b = [-Infinity, -Infinity, -Infinity];
+        for (const t of tris)
+            for (const v of [t.v1, t.v2, t.v3]) {
+                a = [Math.min(a[0], v.x), Math.min(a[1], v.y), Math.min(a[2], v.z)];
+                b = [Math.max(b[0], v.x), Math.max(b[1], v.y), Math.max(b[2], v.z)];
+            }
+        return [v3(a), v3(b)];
+    }
+    centroDaAtiva() {
+        const a = this.projeto.ativaParte(), M = this.projeto.mundo(a);
+        if (a.tipo == "blocos") {
+            if (!a.part.blocks.any())
+                return M.aplicar(Vector3.zero());
+            return M.aplicar(a.part.getCenter().times(0.5));
+        }
+        const f = furosDaViga(a);
+        return M.aplicar(f[Math.floor(f.length / 2)].p);
+    }
+    atualizarCursor() {
+        const a = this.projeto.ativaParte();
+        const aberto = document.getElementById("blockeditor").open;
+        this.handles.visible = a.tipo == "blocos" && aberto && !this.vendoFinal;
+    }
+    furoAtual() {
+        const a = this.projeto.ativaParte();
+        if (a.tipo == "blocos") {
+            // o eixo vem do bloco que já está sob o cursor (se houver), senão da direção escolhida
+            const sel = this.handles.getSelectedBlock();
+            const b = a.part.blocks.getOrNull(sel);
+            const f = furoDoCursor(sel, this.editorState.fullSize, b ? b.orientation : this.editorState.orientation);
+            f.nome = "furo do cursor";
+            return f;
+        }
+        const lista = furosDaViga(a);
+        return lista[Math.min(this.furoVigaEscolhido, lista.length - 1)];
+    }
+    selecionarParte(id) {
+        if (this.projeto.ativa == id)
+            return;
+        this.projeto.ativa = id;
+        this.sincronizarParte();
+        this.furoVigaEscolhido = 0;
+        const a = this.projeto.ativaParte();
+        if (a.tipo == "blocos" && a.part.blocks.any()) {
+            const primeiro = a.part.blocks.keys().next().value;
+            const b = a.part.blocks.get(primeiro);
+            this.editorState.orientation = b.orientation;
+            document.getElementById(["x", "y", "z"][b.orientation]).checked = true;
+            this.handles.setMode(this.editorState.fullSize, b.orientation, false);
+            this.handles.setSelectedBlock(primeiro);
+        }
+        this.updateMesh();
+        this.atualizarPaineis();
+    }
+    posicaoLivre() {
+        const c = this.caixaMundo;
+        const x = c ? Math.ceil(c[1].x * 2) / 2 + 1.5 : 0;
+        return new Tr(undefined, [x, 0, 0]);
+    }
+    novaParteBlocos() {
+        const n = this.projeto.partes.length + 1;
+        const p = this.projeto.novaBlocos("Parte " + n, "0y17y11ey11y1dy12dy1"); // Beam 3
+        p.livre = this.posicaoLivre();
+        this.handles.setSelectedBlock(Vector3.zero());
+        this.selecionarParte(p.id);
+        avisar("Parte nova criada ao lado. Edite os blocos dela ou encaixe num furo.");
+    }
+    novaParteViga() {
+        const n = this.projeto.partes.length + 1;
+        const p = this.projeto.novaViga("Viga curva " + n, {
+            tipo: "viga", espessura: "cheia", padrao: "pino", furos: {},
+            segmentos: [{ tipo: "reta", furos: 2, angulo: 0 }, { tipo: "curva", furos: 3, angulo: 90 }, { tipo: "reta", furos: 2, angulo: 0 }]
+        });
+        p.livre = this.posicaoLivre();
+        this.selecionarParte(p.id);
+    }
+    duplicarParte() {
+        const a = this.projeto.ativaParte();
+        const n = this.projeto.partes.length + 1;
+        const p = a.tipo == "blocos" ? this.projeto.novaBlocos(a.nome + " (cópia)", a.part.toString())
+            : this.projeto.novaViga(a.nome + " (cópia)", JSON.parse(JSON.stringify(a.viga)));
+        const M = this.projeto.mundo(a);
+        p.livre = new Tr(M.R.slice(), [M.t[0], M.t[1], M.t[2] + 1.5]);
+        this.selecionarParte(p.id);
+    }
+    apagarParte() {
+        if (this.projeto.partes.length <= 1) {
+            avisar("A peça precisa de pelo menos uma parte.");
+            return;
+        }
+        const a = this.projeto.ativaParte();
+        for (const q of this.projeto.partes)
+            if (q.encaixe && q.encaixe.alvo == a.id)
+                this.projeto.soltar(q);
+        if (this.alvo && this.alvo.parte == a.id)
+            this.alvo = null;
+        this.projeto.partes.splice(this.projeto.partes.indexOf(a), 1);
+        this.projeto.ativa = this.projeto.partes[0].id;
+        this.sincronizarParte();
+        this.updateMesh();
+        this.atualizarPaineis();
+    }
+    // ---------- encaixe ----------
+    marcarAlvo() {
+        const a = this.projeto.ativaParte();
+        this.alvo = { parte: a.id, furo: this.furoAtual() };
+        avisar("Furo marcado em \"" + a.nome + "\". Agora ative a outra parte e escolha o furo dela.");
+        this.atualizarPaineis();
+    }
+    encaixar() {
+        const a = this.projeto.ativaParte();
+        if (!this.alvo)
+            return;
+        if (this.alvo.parte == a.id) {
+            avisar("O furo alvo é desta mesma parte. Ative a outra parte.");
+            return;
+        }
+        const alvoParte = this.projeto.parte(this.alvo.parte);
+        if (!alvoParte) {
+            this.alvo = null;
+            this.atualizarPaineis();
+            return;
+        }
+        if (this.projeto.dependentes(a).indexOf(alvoParte) >= 0) {
+            avisar("Não dá: aquela parte já está presa nesta.");
+            return;
+        }
+        const fA = this.alvo.furo, fB = this.furoAtual();
+        a.encaixe = { alvo: alvoParte.id, pA: arr(fA.p), eA: arr(fA.e), rA: arr(fA.r), pB: arr(fB.p), eB: arr(fB.e), rB: arr(fB.r), ang: 0, virar: false, desl: 0 };
+        this.updateMesh();
+        this.atualizarPaineis();
+    }
+    mudarEncaixe(f) {
+        const a = this.projeto.ativaParte();
+        if (!a.encaixe)
+            return;
+        f(a.encaixe);
+        this.updateMesh();
+        this.atualizarPaineis();
+    }
+    moverLivre(d) {
+        const a = this.projeto.ativaParte();
+        if (a.encaixe)
+            return;
+        a.livre = new Tr(a.livre.R, [a.livre.t[0] + d.x, a.livre.t[1] + d.y, a.livre.t[2] + d.z]);
+        this.updateMesh();
+    }
+    girarLivre(eixo) {
+        const a = this.projeto.ativaParte();
+        if (a.encaixe)
+            return;
+        const c = this.centroDaAtiva();
+        const R = Tr.rotacao(eixo, 90);
+        const ida = new Tr(undefined, [c.x, c.y, c.z]), volta = new Tr(undefined, [-c.x, -c.y, -c.z]);
+        a.livre = ida.vezes(R).vezes(volta).vezes(a.livre).limpo();
+        this.updateMesh();
+    }
+    // ---------- vista final ----------
+    atualizarBotaoFinal() {
+        const b = document.getElementById("ver-final");
+        if (b)
+            b.textContent = this.vendoFinal ? "Voltar a editar" : "Ver peça final";
+    }
+    async alternarVistaFinal() {
+        if (this.vendoFinal) {
+            this.updateMesh();
+            return;
+        }
+        const r = await this.pecaUnida();
+        if (!r)
+            return;
+        const tris = trianglesDaUniao(r, this.measurements.technicUnit);
+        const malha = new Mesh(tris);
+        this.partRenderer.setMesh(new Mesh([]));
+        this.othersRenderer.transform = Matrix4.getIdentity();
+        this.othersRenderer.setMesh(malha);
+        this.partNormalDepthRenderer.setMesh(malha);
+        if (this.wireframeRenderer.enabled) {
+            this.wireframeRenderer.transform = Matrix4.getIdentity();
+            this.wireframeRenderer.setMesh(malha);
+        }
+        this.vendoFinal = true;
+        this.atualizarCursor();
+        this.atualizarBotaoFinal();
+        this.camera.render();
+    }
+    // ---------- painéis ----------
+    iniciarPainelPartes() {
+        const liga = (id, f) => document.getElementById(id).addEventListener("click", (e) => { e.preventDefault(); f(); });
+        liga("nova-blocos", () => this.novaParteBlocos());
+        liga("nova-viga", () => this.novaParteViga());
+        liga("duplicar-parte", () => this.duplicarParte());
+        liga("apagar-parte", () => this.apagarParte());
+        liga("ver-final", () => this.alternarVistaFinal());
+        liga("novo-projeto", () => {
+            if (!confirm("Começar um projeto novo? O atual só fica salvo se você copiou o código dele."))
+                return;
+            this.trocarProjeto(Editor.projetoSimples(catalog.items.filter(i => i.name == "Beam 7")[0].string, ""));
+        });
+        const nome = document.getElementById("nome-parte");
+        nome.addEventListener("input", () => {
+            this.projeto.ativaParte().nome = nome.value;
+            this.desenharLista();
+            this.guardar();
+        });
+    }
+    atualizarPaineis() {
+        this.desenharLista();
+        const a = this.projeto.ativaParte();
+        document.getElementById("nome-parte").value = a.nome;
+        document.getElementById("blockeditor").hidden = a.tipo != "blocos";
+        document.getElementById("catalog").hidden = a.tipo != "blocos";
+        document.getElementById("painel-viga").hidden = a.tipo != "viga";
+        if (a.tipo == "viga")
+            this.desenharPainelViga();
+        this.desenharEncaixe();
+        this.atualizarCursor();
+    }
+    desenharLista() {
+        const el = document.getElementById("lista-partes");
+        el.innerHTML = "";
+        const esc = (t) => t.replace(/[&<>"]/g, c => "&#" + c.charCodeAt(0) + ";");
+        for (const p of this.projeto.partes) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "item-parte" + (p.id == this.projeto.ativa ? " ativa" : "");
+            const alvo = p.encaixe ? this.projeto.parte(p.encaixe.alvo) : null;
+            b.innerHTML = "<b>" + esc(p.nome || "Parte") + "</b><span>" + (p.tipo == "viga" ? "viga curva" : "blocos") +
+                (alvo ? " · presa em " + esc(alvo.nome) + (p.encaixe.ang ? " a " + (+p.encaixe.ang.toFixed(2)) + "°" : "") : " · solta") + "</span>";
+            b.addEventListener("click", () => this.selecionarParte(p.id));
+            el.appendChild(b);
+        }
+    }
+    desenharEncaixe() {
+        const el = document.getElementById("painel-encaixe");
+        const a = this.projeto.ativaParte();
+        const esc = (t) => t.replace(/[&<>"]/g, c => "&#" + c.charCodeAt(0) + ";");
+        const alvoParte = this.alvo ? this.projeto.parte(this.alvo.parte) : null;
+        const furoTxt = a.tipo == "blocos" ? "o furo onde está o cursor" : "o furo escolhido na viga (" + (this.furoVigaEscolhido + 1) + ")";
+        let h = "";
+        h += '<p class="passo">Para prender uma parte em outra: <b>1.</b> na parte de base, ponha ' + (a.tipo == "blocos" ? "o cursor" : "a seleção") +
+            ' num furo e toque em <i>Marcar furo alvo</i>. <b>2.</b> Ative a parte que vai ser presa, escolha o furo dela e toque em <i>Encaixar aqui</i>. <b>3.</b> Escolha o ângulo.</p>';
+        h += '<div class="part-buttons"><button id="marcar-alvo">Marcar furo alvo</button>';
+        if (alvoParte && alvoParte.id != a.id)
+            h += '<button id="encaixar" class="principal">Encaixar aqui</button>';
+        h += '</div>';
+        if (alvoParte) {
+            h += '<p class="fineprint">Alvo: ' + esc(this.alvo.furo.nome) + ' de <b>' + esc(alvoParte.nome) + '</b>' +
+                (alvoParte.id == a.id ? " (esta parte)" : "") + '. <a href="#" id="limpar-alvo">limpar</a></p>';
+        }
+        h += '<p class="fineprint">Usa ' + furoTxt + '.</p>';
+        if (a.encaixe) {
+            const E = a.encaixe, alvo = this.projeto.parte(E.alvo);
+            h += '<div class="caixa-encaixe"><p>Presa em <b>' + esc(alvo ? alvo.nome : "?") + '</b>, girada <b>' + (+E.ang.toFixed(3)) + '°</b> no eixo do furo' +
+                (E.virar ? ", virada" : "") + (E.desl ? ", deslocada " + E.desl + " mm" : "") + '.</p>';
+            h += '<div class="angulos">';
+            for (const g of [0, 22.62, 36.87, 45, 53.13, 67.38, 90, 180]) {
+                for (const s of g == 0 || g == 180 ? [1] : [1, -1]) {
+                    const v = g * s;
+                    h += '<button class="chip' + (Math.abs(E.ang - v) < 0.01 ? " on" : "") + '" data-ang="' + v + '">' + (s < 0 ? "−" : "") + String(g).replace(".", ",") + '°</button>';
+                }
+            }
+            h += '</div>';
+            h += '<div class="group linha"><span class="measurementhint">Ângulo livre</span><input type="text" id="ang-livre" value="' + (+E.ang.toFixed(3)) + '"><span class="unit">°</span></div>';
+            h += '<div class="part-buttons"><button id="virar">Virar lado</button><button id="subir">▲ 2 mm</button><button id="descer">▼ 2 mm</button><button id="soltar" class="perigo">Soltar</button></div>';
+            h += '<p class="fineprint">Ângulos como 36,87° e 53,13° deixam a outra ponta na grade quando o trecho tem 5 furos de comprimento (triângulo 3-4-5).</p></div>';
+        }
+        else {
+            h += '<div class="caixa-encaixe"><p>Parte solta. Mover 4 mm:</p><div class="part-buttons mover">' +
+                '<button data-m="-1,0,0">X−</button><button data-m="1,0,0">X+</button><button data-m="0,-1,0">Y−</button><button data-m="0,1,0">Y+</button><button data-m="0,0,-1">Z−</button><button data-m="0,0,1">Z+</button></div>' +
+                '<p>Girar 90°:</p><div class="part-buttons"><button data-g="1,0,0">em X</button><button data-g="0,1,0">em Y</button><button data-g="0,0,1">em Z</button></div></div>';
+        }
+        el.innerHTML = h;
+        const liga = (id, f) => { const b = document.getElementById(id); if (b)
+            b.addEventListener("click", (e) => { e.preventDefault(); f(); }); };
+        liga("marcar-alvo", () => this.marcarAlvo());
+        liga("encaixar", () => this.encaixar());
+        liga("limpar-alvo", () => { this.alvo = null; this.atualizarPaineis(); });
+        liga("virar", () => this.mudarEncaixe(E => { E.virar = !E.virar; }));
+        liga("subir", () => this.mudarEncaixe(E => { E.desl += 2; }));
+        liga("descer", () => this.mudarEncaixe(E => { E.desl -= 2; }));
+        liga("soltar", () => { this.projeto.soltar(a); this.updateMesh(); this.atualizarPaineis(); });
+        el.querySelectorAll("[data-ang]").forEach(b => b.addEventListener("click", () => this.mudarEncaixe(E => { E.ang = +b.dataset.ang; })));
+        el.querySelectorAll("[data-m]").forEach(b => b.addEventListener("click", () => this.moverLivre(v3(b.dataset.m.split(",").map(n => +n * 0.5)))));
+        el.querySelectorAll("[data-g]").forEach(b => b.addEventListener("click", () => this.girarLivre(v3(b.dataset.g.split(",").map(Number)))));
+        const livre = document.getElementById("ang-livre");
+        if (livre)
+            livre.addEventListener("change", () => {
+                const v = parseFloat(livre.value.replace(",", "."));
+                if (isFinite(v))
+                    this.mudarEncaixe(E => { E.ang = v; });
+            });
+    }
+    desenharPainelViga() {
+        const a = this.projeto.ativaParte(), s = a.viga;
+        const el = document.getElementById("corpo-viga");
+        const furos = furosDaViga(a);
+        if (this.furoVigaEscolhido >= furos.length)
+            this.furoVigaEscolhido = furos.length - 1;
+        let h = '<div class="group"><span class="editorhint">Espessura</span>' +
+            '<input type="radio" id="vg-cheia" name="vg-esp" value="cheia"' + (s.espessura != "meia" ? " checked" : "") + '><label class="radiolabel" for="vg-cheia">Cheia</label>' +
+            '<input type="radio" id="vg-meia" name="vg-esp" value="meia"' + (s.espessura == "meia" ? " checked" : "") + '><label class="radiolabel" for="vg-meia">Meia</label></div>';
+        h += '<div class="group"><span class="editorhint">Furos</span>' +
+            '<input type="radio" id="vg-pino" name="vg-furo" value="pino"' + (s.padrao != "cruz" ? " checked" : "") + '><label class="radiolabel" for="vg-pino">Pino</label>' +
+            '<input type="radio" id="vg-cruz" name="vg-furo" value="cruz"' + (s.padrao == "cruz" ? " checked" : "") + '><label class="radiolabel" for="vg-cruz">Cruz</label></div>';
+        h += '<p class="fineprint">Trechos, a partir do furo 1. Na reta, o ângulo é o giro antes dela; na curva, quanto ela vira.</p>';
+        s.segmentos.forEach((g, i) => {
+            h += '<div class="trecho" data-i="' + i + '"><select data-k="tipo"><option value="reta"' + (g.tipo == "reta" ? " selected" : "") + '>Reta</option><option value="curva"' + (g.tipo == "curva" ? " selected" : "") + '>Curva</option></select>' +
+                '<label>furos <input data-k="furos" type="number" min="1" max="40" value="' + g.furos + '"></label>' +
+                '<label>ângulo <input data-k="angulo" type="number" step="any" value="' + g.angulo + '"></label>' +
+                '<button class="mini apagar-trecho" title="Apagar trecho">×</button></div>';
+        });
+        h += '<div class="part-buttons"><button id="vg-reta">+ Reta</button><button id="vg-curva">+ Curva</button></div>';
+        h += '<div class="group"><span class="editorhint">Furo usado no encaixe</span><select id="vg-furo-enc">' +
+            furos.map((f, i) => '<option value="' + i + '"' + (i == this.furoVigaEscolhido ? " selected" : "") + '>Furo ' + (i + 1) + '</option>').join("") + '</select></div>';
+        el.innerHTML = h;
+        const mudou = () => { a.versao++; a.malhaViga = null; this.updateMesh(); this.desenharPainelViga(); this.desenharEncaixe(); };
+        el.querySelectorAll('input[name="vg-esp"]').forEach(r => r.addEventListener("change", () => { s.espessura = r.value; mudou(); }));
+        el.querySelectorAll('input[name="vg-furo"]').forEach(r => r.addEventListener("change", () => { s.padrao = r.value; mudou(); }));
+        el.querySelectorAll(".trecho").forEach(row => {
+            const i = +row.dataset.i;
+            row.querySelectorAll("[data-k]").forEach(c => c.addEventListener("change", () => {
+                const k = c.dataset.k, v = c.value;
+                s.segmentos[i][k] = k == "tipo" ? v : (k == "furos" ? Math.max(1, Math.min(40, Math.round(+v) || 1)) : (+v || 0));
+                mudou();
+            }));
+            row.querySelector(".apagar-trecho").addEventListener("click", () => {
+                if (s.segmentos.length <= 1) {
+                    avisar("A viga precisa de pelo menos um trecho.");
+                    return;
+                }
+                s.segmentos.splice(i, 1);
+                mudou();
+            });
+        });
+        document.getElementById("vg-reta").addEventListener("click", () => { s.segmentos.push({ tipo: "reta", furos: 2, angulo: 0 }); mudou(); });
+        document.getElementById("vg-curva").addEventListener("click", () => { s.segmentos.push({ tipo: "curva", furos: 3, angulo: 90 }); mudou(); });
+        document.getElementById("vg-furo-enc").addEventListener("change", (e) => {
+            this.furoVigaEscolhido = +e.target.value;
+            this.desenharEncaixe();
+        });
+    }
+    carregarDoCatalogo(codigo, nome) {
+        const a = this.projeto.ativaParte();
+        if (a.tipo != "blocos") {
+            avisar("Ative uma parte de blocos para usar o catálogo.");
+            return;
+        }
+        const nova = Part.fromString(codigo);
+        a.part.blocks.clear();
+        for (const pos of nova.blocks.keys())
+            a.part.blocks.set(pos, nova.blocks.get(pos));
+        a.nome = nome;
+        if (this.projeto.partes.length == 1)
+            this.setName(nome);
+        this.updateMesh(this.projeto.partes.length == 1);
+        this.atualizarPaineis();
     }
 }
 class EditorState {
@@ -1825,6 +2326,17 @@ class Handles {
     visible = true;
     box;
     fullSize = true;
+    // Grade8: referencial da parte ativa (local -> mundo). O cursor trabalha na grade dela.
+    frame = Matrix4.getIdentity();
+    frameInv = Matrix4.getIdentity();
+    setFrame(frame) {
+        this.frame = frame;
+        this.frameInv = frame.invert();
+        this.updateTransforms();
+    }
+    toLocal(ray) {
+        return new Ray(this.frameInv.transformPoint(ray.point), this.frameInv.transformDirection(ray.direction).normalized());
+    }
     orientation = Orientation.X;
     size;
     createRenderer(mesh, color) {
@@ -1889,18 +2401,21 @@ class Handles {
         }
     }
     updateTransforms() {
+        if (!this.position || !this.size) {
+            return;
+        }
         this.xPositive.transform = Quaternion.euler(new Vector3(0, -90, 0)).toMatrix()
-            .times(Matrix4.getTranslation(this.position.plus(new Vector3(this.size.x * HANDLE_DISTANCE, 0, 0))));
+            .times(Matrix4.getTranslation(this.position.plus(new Vector3(this.size.x * HANDLE_DISTANCE, 0, 0)))).times(this.frame);
         this.xNegative.transform = Quaternion.euler(new Vector3(0, 90, 0)).toMatrix()
-            .times(Matrix4.getTranslation(this.position.plus(new Vector3(this.size.x * -HANDLE_DISTANCE, 0, 0))));
+            .times(Matrix4.getTranslation(this.position.plus(new Vector3(this.size.x * -HANDLE_DISTANCE, 0, 0)))).times(this.frame);
         this.yPositive.transform = Quaternion.euler(new Vector3(90, 0, 0)).toMatrix()
-            .times(Matrix4.getTranslation(this.position.plus(new Vector3(0, this.size.y * HANDLE_DISTANCE, 0))));
+            .times(Matrix4.getTranslation(this.position.plus(new Vector3(0, this.size.y * HANDLE_DISTANCE, 0)))).times(this.frame);
         this.yNegative.transform = Quaternion.euler(new Vector3(-90, 0, 0)).toMatrix()
-            .times(Matrix4.getTranslation(this.position.plus(new Vector3(0, this.size.y * -HANDLE_DISTANCE, 0))));
-        this.zPositive.transform = Matrix4.getTranslation(this.position.plus(new Vector3(0, 0, this.size.z * HANDLE_DISTANCE)));
+            .times(Matrix4.getTranslation(this.position.plus(new Vector3(0, this.size.y * -HANDLE_DISTANCE, 0)))).times(this.frame);
+        this.zPositive.transform = Matrix4.getTranslation(this.position.plus(new Vector3(0, 0, this.size.z * HANDLE_DISTANCE))).times(this.frame);
         this.zNegative.transform = Quaternion.euler(new Vector3(180, 0, 0)).toMatrix()
-            .times(Matrix4.getTranslation(this.position.plus(new Vector3(0, 0, this.size.z * -HANDLE_DISTANCE))));
-        this.box.transform = Matrix4.getTranslation(this.getBlockCenter(this.block));
+            .times(Matrix4.getTranslation(this.position.plus(new Vector3(0, 0, this.size.z * -HANDLE_DISTANCE)))).times(this.frame);
+        this.box.transform = Matrix4.getTranslation(this.getBlockCenter(this.block)).times(this.frame);
         this.box.scale = this.size.times(0.5);
     }
     static getVector(angle, radius, z) {
@@ -1937,7 +2452,7 @@ class Handles {
         throw new Error("Unknown axis: " + axis);
     }
     getMouseHandle(event) {
-        var mouseRay = this.camera.getScreenToWorldRay(event);
+        var mouseRay = this.toLocal(this.camera.getScreenToWorldRay(event));
         for (let axis of [Axis.X, Axis.Y, Axis.Z]) {
             var axisRay = this.getRay(axis);
             if (mouseRay.getDistanceToRay(axisRay) < GRAB_RADIUS) {
@@ -1957,7 +2472,7 @@ class Handles {
     }
     onMouseMove(event) {
         if (this.grabbedAxis != Axis.None) {
-            var mouseRay = this.camera.getScreenToWorldRay(event);
+            var mouseRay = this.toLocal(this.camera.getScreenToWorldRay(event));
             var axisRay = this.getRay(this.grabbedAxis);
             var mousePosition = axisRay.getClosestToRay(mouseRay);
             this.position = this.position.plus(axisRay.direction.times(mousePosition - this.grabbedPosition));
@@ -1988,6 +2503,11 @@ class Handles {
     }
     getSelectedBlock() {
         return this.block;
+    }
+    setSelectedBlock(block) {
+        this.block = block;
+        this.position = this.getBlockCenter(block);
+        this.updateTransforms();
     }
     setMode(fullSize, orientation, animate = true) {
         if (this.fullSize == fullSize && this.orientation == orientation && animate) {
@@ -2031,7 +2551,7 @@ class Handles {
             handles.size = Vector3.lerp(startSize, targetSize, progress);
             handles.updateTransforms();
             if (animateBox) {
-                handles.box.transform = Matrix4.getTranslation(handles.position);
+                handles.box.transform = Matrix4.getTranslation(handles.position).times(handles.frame);
             }
             handles.camera.render();
             if (progress < 1.0) {
@@ -2354,6 +2874,87 @@ class StudioPartExporter {
 `;
         for (let triangle of mesh.triangles) {
             result += "3 16 " + this.formatPoint(triangle.v1) + " " + this.formatPoint(triangle.v2) + " " + this.formatPoint(triangle.v3) + "\n";
+        }
+        result += "0 NOFILE\n";
+        return result;
+    }
+    // Grade8: salvar o arquivo agora fica em Editor.saveStudioPart.
+    // ===== Grade8: arquivo do Studio para o projeto inteiro (várias partes) =====
+    static conector(tipo, right, forward, up, pos) {
+        return "0 PE_CONN " + tipo + " " + StudioPartExporter.formatVector(right) + " " + StudioPartExporter.formatVector(forward) + " "
+            + StudioPartExporter.formatVector(up) + " " + StudioPartExporter.formatPoint(pos) + " 0 0 0.8 0 0\n";
+    }
+    static conectoresDaParte(part, M) {
+        let result = "";
+        let smallBlocks = part.createSmallBlocks();
+        const codigo = {};
+        codigo[BlockType.PinHole] = "0 2";
+        codigo[BlockType.AxleHole] = "0 6";
+        codigo[BlockType.Axle] = "0 7";
+        codigo[BlockType.Pin] = "0 3";
+        codigo[BlockType.BallJoint] = "1 5";
+        const escreve = (position, block, facesForward) => {
+            const s = facesForward ? 1 : -1;
+            const pos = position.plus(new Vector3(1, 1, 1).plus(block.forward.times(s))).times(0.5);
+            result += StudioPartExporter.conector(codigo[block.type], M.girar(block.right.times(s)), M.girar(block.forward.times(s)), M.girar(block.up), M.aplicar(pos));
+        };
+        for (let position of part.blocks.keys()) {
+            let startBlock = part.blocks.get(position);
+            if (startBlock.type == BlockType.Solid || !(startBlock.type in codigo))
+                continue;
+            let previousBlock = part.blocks.getOrNull(position.minus(startBlock.forward));
+            if (!(previousBlock == null || previousBlock.orientation != startBlock.orientation || previousBlock.type != startBlock.type))
+                continue;
+            let facesForward = false;
+            if (startBlock.isAttachment) {
+                for (let x = 0; x <= 1 && !facesForward; x++)
+                    for (let y = 0; y <= 1; y++) {
+                        let sb = smallBlocks.getOrNull(position.minus(startBlock.forward).plus(startBlock.right.times(x)).plus(startBlock.up.times(y)));
+                        if (sb != null && !sb.isAttachment) {
+                            facesForward = true;
+                            break;
+                        }
+                    }
+            }
+            let block = startBlock, offset = 0;
+            while (true) {
+                let nextBlock = part.blocks.getOrNull(position.plus(startBlock.forward));
+                let isLastInRow = nextBlock == null || nextBlock.orientation != startBlock.orientation || nextBlock.type != startBlock.type;
+                if (isLastInRow && offset % 2 == 0 && offset > 0)
+                    escreve(position.minus(startBlock.forward), block, facesForward);
+                else if (offset % 2 == 0)
+                    escreve(position, block, facesForward);
+                if (isLastInRow)
+                    break;
+                offset += 1;
+                position = position.plus(startBlock.forward);
+                block = nextBlock;
+            }
+        }
+        return result;
+    }
+    // triangulos: peça unida, em unidades Technic no referencial do mundo
+    static conteudoDoProjeto(pr, triangulos, name, filename) {
+        let result = "0 FILE " + filename + "\n0 Description: part\n0 Name: " + name + "\n0 Author: Grade8\n0 BFC CERTIFY CCW\n" +
+            "1 16 0.0000 -0.5000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 part.obj_grouped\n0 NOFILE\n" +
+            "0 FILE part.obj_grouped\n0 Description: part.obj_grouped\n0 Name: \n0 Author: \n0 ModelType: Part\n0 BFC CERTIFY CCW\n" +
+            "1 16 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 part.obj\n";
+        for (const p of pr.partes) {
+            const M = pr.mundo(p);
+            if (p.tipo == "blocos") {
+                result += StudioPartExporter.conectoresDaParte(p.part, M);
+            }
+            else {
+                const tipo = p.viga.padrao == "cruz" ? "0 6" : "0 2";
+                for (const f of furosDaViga(p)) {
+                    const e = M.girar(f.e), r = M.girar(f.r);
+                    result += StudioPartExporter.conector(tipo, r, e, e.cross(r), M.aplicar(f.p.plus(f.e.times(0.5))));
+                }
+            }
+        }
+        result += "\n0 NOFILE\n0 FILE part.obj\n0 Description: part.obj\n0 Name: \n0 Author: \n0 BFC CERTIFY CCW\n";
+        for (let t of triangulos) {
+            result += "3 16 " + this.formatPoint(t.v1) + " " + this.formatPoint(t.v2) + " " + this.formatPoint(t.v3) + "\n";
         }
         result += "0 NOFILE\n";
         return result;
@@ -3021,6 +3622,492 @@ function lerLocal() {
     catch (e) {
         return null;
     }
+}
+// Grade8 — conversa com o motor de união (motor.js), em segundo plano quando dá.
+class Motor {
+    worker = null;
+    seq = 0;
+    pendentes = new Map();
+    pronto;
+    naPagina = false;
+    constructor() {
+        this.pronto = new Promise((ok) => {
+            try {
+                this.worker = new Worker("motor.js");
+                const t = setTimeout(() => { this.usarPagina(); ok(); }, 20000);
+                this.worker.onmessage = (e) => {
+                    const d = e.data;
+                    if ("pronto" in d) {
+                        clearTimeout(t);
+                        if (!d.pronto)
+                            this.usarPagina();
+                        ok();
+                        return;
+                    }
+                    const p = this.pendentes.get(d.id);
+                    if (!p)
+                        return;
+                    this.pendentes.delete(d.id);
+                    if (d.erro)
+                        p[1](new Error(d.erro));
+                    else
+                        p[0](d.r);
+                };
+                this.worker.onerror = () => { clearTimeout(t); this.usarPagina(); ok(); };
+            }
+            catch (e) {
+                this.usarPagina();
+                ok();
+            }
+        });
+    }
+    usarPagina() {
+        if (this.worker) {
+            try {
+                this.worker.terminate();
+            }
+            catch (e) { }
+        }
+        this.worker = null;
+        this.naPagina = true;
+    }
+    carregarJSCAD() {
+        if (window.jscadModeling)
+            return Promise.resolve();
+        return new Promise((ok, falha) => {
+            const s = document.createElement("script");
+            s.src = "https://cdn.jsdelivr.net/npm/@jscad/modeling@2.12.5/dist/jscad-modeling.min.js";
+            s.onload = () => ok();
+            s.onerror = () => falha(new Error("não consegui carregar o motor 3D (JSCAD)"));
+            document.head.appendChild(s);
+        });
+    }
+    async chamar(pedido, transferir = []) {
+        await this.pronto;
+        if (this.naPagina) {
+            await this.carregarJSCAD();
+            await new Promise(r => setTimeout(r, 0));
+            return G8Motor.processar(pedido);
+        }
+        const id = ++this.seq;
+        pedido.id = id;
+        return new Promise((ok, falha) => {
+            this.pendentes.set(id, [ok, falha]);
+            this.worker.postMessage(pedido, transferir);
+        });
+    }
+}
+// Perfil de furos e espessuras usado pelo motor (mm), a partir das medidas do editor.
+function perfilDoEditor(m) {
+    const u = m.technicUnit;
+    return {
+        pino: 2 * m.pinHoleRadius * u,
+        rebaixoD: 2 * m.interiorRadius * u,
+        rebaixoP: m.pinHoleOffset * u,
+        cruz: 4.8, // testado na P1S
+        braco: 2 * m.axleHoleSize * u,
+        chanfro: 0.5, // testado na P1S
+        cheia: (1 - 2 * m.edgeMargin) * u,
+        meia: (0.5 - 2 * m.edgeMargin) * u,
+        largura: (1 - 2 * m.edgeMargin) * u,
+        segs: Math.max(16, m.subdivisionsPerQuarter * 4)
+    };
+}
+// Monta o pedido de união de todas as partes, em mm no referencial do mundo.
+function pedidoDeUniao(pr, m) {
+    const u = m.technicUnit;
+    const solidos = [], vigas = [], cortes = [];
+    for (const p of pr.partes) {
+        const M = pr.mundo(p);
+        if (p.tipo == "blocos") {
+            if (!p.part.blocks.any())
+                continue;
+            const malha = new PartMeshGenerator(parteSemFuros(p.part), m).getMesh();
+            const a = new Float32Array(malha.triangles.length * 9);
+            let i = 0;
+            for (const t of malha.triangles)
+                for (const v of [t.v1, t.v2, t.v3]) {
+                    const w = M.aplicar(v);
+                    a[i++] = w.x * u;
+                    a[i++] = w.y * u;
+                    a[i++] = w.z * u;
+                }
+            solidos.push(a);
+            for (const c of cortesDaParte(p.part, M, m))
+                cortes.push(c);
+        }
+        else {
+            const t = espessuraViga(p.viga, m);
+            const spec = JSON.parse(JSON.stringify(p.viga));
+            spec.espessura = t;
+            vigas.push({ spec, mat: emMM(M, u).vezes(nucleoParaLocalMM(t)).mat4() });
+            for (const c of cortesDaViga(p, M, m))
+                cortes.push(c);
+        }
+    }
+    return { pedido: { tipo: "unir", solidos, vigas, cortes, pf: perfilDoEditor(m) }, transferir: solidos.map(s => s.buffer) };
+}
+// Resultado da união (mm, mundo com Y para cima) -> triângulos em unidades Technic
+function trianglesDaUniao(r, u) {
+    const V = r.vert, T = r.tri, out = [];
+    const p = (i) => new Vector3(V[i * 3] / u, V[i * 3 + 1] / u, V[i * 3 + 2] / u);
+    for (let i = 0; i < T.length; i += 3)
+        out.push(new Triangle(p(T[i]), p(T[i + 1]), p(T[i + 2])));
+    return out;
+}
+// STL binário, com a mesma troca de eixos do Part Designer: (z, x, y) — Z para cima na impressora
+function stlDaUniao(r, nome) {
+    const V = r.vert, T = r.tri, n = T.length / 3;
+    const buf = new ArrayBuffer(84 + 50 * n), dv = new DataView(buf);
+    const cab = ("Grade8 " + nome).slice(0, 79);
+    for (let i = 0; i < cab.length; i++)
+        dv.setUint8(i, cab.charCodeAt(i) & 127);
+    dv.setUint32(80, n, true);
+    let o = 84;
+    const pt = (i) => [V[i * 3 + 2], V[i * 3], V[i * 3 + 1]];
+    for (let k = 0; k < T.length; k += 3) {
+        const a = pt(T[k]), b = pt(T[k + 1]), c = pt(T[k + 2]);
+        const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+        let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        const L = Math.hypot(nx, ny, nz) || 1;
+        dv.setFloat32(o, nx / L, true);
+        dv.setFloat32(o + 4, ny / L, true);
+        dv.setFloat32(o + 8, nz / L, true);
+        o += 12;
+        for (const p of [a, b, c]) {
+            dv.setFloat32(o, p[0], true);
+            dv.setFloat32(o + 4, p[1], true);
+            dv.setFloat32(o + 8, p[2], true);
+            o += 12;
+        }
+        dv.setUint16(o, 0, true);
+        o += 2;
+    }
+    return new Uint8Array(buf);
+}
+function tdmfDaUniao(r, nome) {
+    const V = r.vert, T = r.tri;
+    const tris = [];
+    // gerar3MF espera unidades Technic no referencial do Part Designer (ele aplica (z, x, y) e a escala)
+    const p = (i) => new Vector3(V[i * 3], V[i * 3 + 1], V[i * 3 + 2]);
+    for (let i = 0; i < T.length; i += 3)
+        tris.push(new Triangle(p(T[i]), p(T[i + 1]), p(T[i + 2])));
+    return gerar3MF(tris, 1, nome);
+}
+// Grade8 — projeto com várias partes.
+// Cada parte tem a sua grade (blocos, igual ao Part Designer) ou é uma viga com curvas.
+// Uma parte fica solta (posição própria) ou encaixada num furo de outra parte, girada no
+// eixo desse furo. Unidades do mundo: 1 = um passo Technic (8 mm), Y para cima.
+// ---------- transformações rígidas: p' = R p + t ----------
+class Tr {
+    R;
+    t;
+    constructor(R = [1, 0, 0, 0, 1, 0, 0, 0, 1], t = [0, 0, 0]) {
+        this.R = R;
+        this.t = t;
+    }
+    static id() { return new Tr(); }
+    aplicar(v) {
+        const R = this.R;
+        return new Vector3(R[0] * v.x + R[1] * v.y + R[2] * v.z + this.t[0], R[3] * v.x + R[4] * v.y + R[5] * v.z + this.t[1], R[6] * v.x + R[7] * v.y + R[8] * v.z + this.t[2]);
+    }
+    girar(v) {
+        const R = this.R;
+        return new Vector3(R[0] * v.x + R[1] * v.y + R[2] * v.z, R[3] * v.x + R[4] * v.y + R[5] * v.z, R[6] * v.x + R[7] * v.y + R[8] * v.z);
+    }
+    // this ∘ b  (aplica b, depois this)
+    vezes(b) {
+        const a = this.R, c = b.R, R = [];
+        for (let i = 0; i < 3; i++)
+            for (let j = 0; j < 3; j++)
+                R.push(a[i * 3] * c[j] + a[i * 3 + 1] * c[3 + j] + a[i * 3 + 2] * c[6 + j]);
+        const t = this.girar(new Vector3(b.t[0], b.t[1], b.t[2]));
+        return new Tr(R, [t.x + this.t[0], t.y + this.t[1], t.z + this.t[2]]);
+    }
+    inversa() {
+        const R = this.R;
+        const Rt = [R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]];
+        const inv = new Tr(Rt, [0, 0, 0]);
+        const t = inv.girar(new Vector3(this.t[0], this.t[1], this.t[2]));
+        inv.t = [-t.x, -t.y, -t.z];
+        return inv;
+    }
+    // matriz 4x4 coluna por coluna (serve para o Matrix4 do Part Designer e para o JSCAD)
+    mat4(escala = 1) {
+        const R = this.R, t = this.t;
+        return [R[0], R[3], R[6], 0, R[1], R[4], R[7], 0, R[2], R[5], R[8], 0, t[0] * escala, t[1] * escala, t[2] * escala, 1];
+    }
+    matrix4() {
+        return new Matrix4(this.mat4());
+    }
+    static rotacao(eixo, graus) {
+        const e = eixo.normalized(), a = graus * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), k = 1 - c;
+        const { x, y, z } = e;
+        return new Tr([c + x * x * k, x * y * k - z * s, x * z * k + y * s,
+            y * x * k + z * s, c + y * y * k, y * z * k - x * s,
+            z * x * k - y * s, z * y * k + x * s, c + z * z * k]);
+    }
+    // base cujas colunas são (e, r, e×r)
+    static base(e, r) {
+        e = e.normalized();
+        r = r.minus(e.times(r.dot(e))).normalized();
+        const u = e.cross(r);
+        return new Tr([e.x, r.x, u.x, e.y, r.y, u.y, e.z, r.z, u.z]);
+    }
+    limpo() {
+        const q = (v) => Math.abs(v - Math.round(v)) < 1e-9 ? Math.round(v) : v;
+        return new Tr(this.R.map(q), this.t.map(q));
+    }
+}
+const v3 = (a) => new Vector3(a[0], a[1], a[2]);
+const arr = (v) => [v.x, v.y, v.z];
+class Parte {
+    id;
+    nome;
+    tipo;
+    part = null; // blocos
+    viga = null; // spec da viga (núcleo Grade8)
+    livre = Tr.id();
+    encaixe = null;
+    // caches (não salvos)
+    malhaLocal = null;
+    malhaViga = null; // já em unidades da parte
+    pedindoViga = false;
+    versao = 0;
+}
+// Viga: núcleo em mm (XY deitado, furos em Z) -> unidades da parte (Y para cima, furo 1 na origem)
+function vigaParaLocal(x, y, z, t) {
+    return new Vector3(x / 8, (z - t / 2) / 8, -y / 8);
+}
+function espessuraViga(spec, m) {
+    const u = m.technicUnit;
+    return spec.espessura === "meia" ? (0.5 - 2 * m.edgeMargin) * u : (1 - 2 * m.edgeMargin) * u;
+}
+function furosDaViga(parte) {
+    const c = Grade8.caminhoViga(parte.viga);
+    return c.furos.map((f, i) => ({
+        p: new Vector3(f.x / 8, 0, -f.y / 8),
+        e: new Vector3(0, 1, 0),
+        r: new Vector3(Math.cos(f.h), 0, -Math.sin(f.h)),
+        nome: "furo " + (i + 1)
+    }));
+}
+class Projeto {
+    nome = "";
+    partes = [];
+    ativa = 0;
+    proximo = 1;
+    parte(id) {
+        for (const p of this.partes)
+            if (p.id == id)
+                return p;
+        return null;
+    }
+    ativaParte() {
+        return this.parte(this.ativa) || this.partes[0];
+    }
+    novaBlocos(nome, codigo) {
+        const p = new Parte();
+        p.id = this.proximo++;
+        p.nome = nome;
+        p.tipo = "blocos";
+        p.part = Part.fromString(codigo);
+        this.partes.push(p);
+        return p;
+    }
+    novaViga(nome, spec) {
+        const p = new Parte();
+        p.id = this.proximo++;
+        p.nome = nome;
+        p.tipo = "viga";
+        p.viga = spec;
+        this.partes.push(p);
+        return p;
+    }
+    // posição no mundo (sobe pela cadeia de encaixes)
+    mundo(p, visitados = []) {
+        if (!p.encaixe)
+            return p.livre;
+        const alvo = this.parte(p.encaixe.alvo);
+        if (!alvo || visitados.indexOf(p.id) >= 0)
+            return p.livre;
+        const MA = this.mundo(alvo, visitados.concat([p.id]));
+        const E = p.encaixe;
+        const eW = MA.girar(v3(E.eA)).normalized();
+        const rW = Tr.rotacao(eW, E.ang).girar(MA.girar(v3(E.rA)));
+        const alvoBase = Tr.base(E.virar ? eW.times(-1) : eW, rW);
+        const minhaBase = Tr.base(v3(E.eB), v3(E.rB));
+        const R = alvoBase.vezes(minhaBase.inversa());
+        const pW = MA.aplicar(v3(E.pA)).plus(eW.times(E.desl / 8));
+        const pB = R.girar(v3(E.pB));
+        return new Tr(R.R, [pW.x - pB.x, pW.y - pB.y, pW.z - pB.z]);
+    }
+    // as partes que dependem de p (direta ou indiretamente)
+    dependentes(p) {
+        const out = [];
+        const busca = (id) => {
+            for (const q of this.partes)
+                if (q.encaixe && q.encaixe.alvo == id && out.indexOf(q) < 0) {
+                    out.push(q);
+                    busca(q.id);
+                }
+        };
+        busca(p.id);
+        return out;
+    }
+    soltar(p) {
+        p.livre = this.mundo(p).limpo();
+        p.encaixe = null;
+    }
+    paraJSON() {
+        return {
+            v: 1, nome: this.nome, ativa: this.ativa,
+            partes: this.partes.map(p => ({
+                id: p.id, nome: p.nome, tipo: p.tipo,
+                blocos: p.tipo == "blocos" ? p.part.toString() : undefined,
+                viga: p.tipo == "viga" ? p.viga : undefined,
+                livre: { R: p.livre.R, t: p.livre.t },
+                encaixe: p.encaixe
+            }))
+        };
+    }
+    static deJSON(d) {
+        const pr = new Projeto();
+        if (!d || !Array.isArray(d.partes) || !d.partes.length)
+            throw new Error("projeto vazio");
+        for (const q of d.partes) {
+            const p = new Parte();
+            p.id = +q.id;
+            p.nome = String(q.nome || "Parte");
+            p.tipo = q.tipo == "viga" ? "viga" : "blocos";
+            if (p.tipo == "blocos")
+                p.part = Part.fromString(String(q.blocos || ""));
+            else
+                p.viga = q.viga;
+            if (q.livre && Array.isArray(q.livre.R) && q.livre.R.length == 9)
+                p.livre = new Tr(q.livre.R.map(Number), q.livre.t.map(Number));
+            p.encaixe = q.encaixe || null;
+            pr.partes.push(p);
+            pr.proximo = Math.max(pr.proximo, p.id + 1);
+        }
+        pr.ativa = pr.parte(+d.ativa) ? +d.ativa : pr.partes[0].id;
+        pr.nome = String(d.nome || "");
+        return pr;
+    }
+    codigo() {
+        const json = JSON.stringify(this.paraJSON());
+        const b = btoa(unescape(encodeURIComponent(json)));
+        return "g8=" + b.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    }
+    static deCodigo(c) {
+        let b = c.replace(/^g8=/, "").replace(/-/g, "+").replace(/_/g, "/");
+        while (b.length % 4)
+            b += "=";
+        return Projeto.deJSON(JSON.parse(decodeURIComponent(escape(atob(b)))));
+    }
+}
+// ---------- malhas ----------
+function transformarMalha(m, M) {
+    const out = [];
+    for (const t of m.triangles) {
+        if (t instanceof TriangleWithNormals) {
+            out.push(new TriangleWithNormals(M.aplicar(t.v1), M.aplicar(t.v2), M.aplicar(t.v3), M.girar(t.n1), M.girar(t.n2), M.girar(t.n3)));
+        }
+        else {
+            out.push(new Triangle(M.aplicar(t.v1), M.aplicar(t.v2), M.aplicar(t.v3)));
+        }
+    }
+    return out;
+}
+// malha indexada em mm (núcleo da viga) -> triângulos nas unidades da parte
+function malhaDaViga(vert, tri, t) {
+    const tris = [];
+    const p = (i) => vigaParaLocal(vert[i * 3], vert[i * 3 + 1], vert[i * 3 + 2], t);
+    for (let i = 0; i < tri.length; i += 3)
+        tris.push(new Triangle(p(tri[i]), p(tri[i + 1]), p(tri[i + 2])));
+    return new Mesh(tris);
+}
+// furo do cursor de uma parte de blocos (centro do bloco sob o cursor)
+function furoDoCursor(bloco, cheio, o) {
+    let c = bloco.plus(Vector3.one()).times(0.5);
+    if (!cheio)
+        c = c.minus(FORWARD[o].times(0.25));
+    return { p: c, e: FORWARD[o], r: RIGHT[o], nome: "cursor" };
+}
+// ---------- para a união (mm no mundo) ----------
+function parteSemFuros(part) {
+    const nova = new Part();
+    for (const pos of part.blocks.keys()) {
+        const b = part.blocks.get(pos);
+        const tipo = (b.type == BlockType.PinHole || b.type == BlockType.AxleHole) ? BlockType.Solid : b.type;
+        nova.blocks.set(pos, new Block(b.orientation, tipo, b.rounded));
+    }
+    return nova;
+}
+// mesma posição, com a translação em mm
+function emMM(M, u) {
+    return new Tr(M.R.slice(), M.t.map(x => x * u));
+}
+function cortesDaParte(part, M, m) {
+    const u = m.technicUnit, out = [];
+    const livre = (q, b) => {
+        for (let a = 0; a <= 1; a++)
+            for (let c = 0; c <= 1; c++)
+                if (!part.isSmallBlockFree(q.plus(b.right.times(a)).plus(b.up.times(c))))
+                    return false;
+        return true;
+    };
+    for (const pos of part.blocks.keys()) {
+        const b = part.blocks.get(pos);
+        if (b.type != BlockType.PinHole && b.type != BlockType.AxleHole)
+            continue;
+        const antes = part.blocks.getOrNull(pos.minus(b.forward));
+        if (antes && antes.orientation == b.orientation && antes.type == b.type)
+            continue; // não é o início da fila
+        let n = 1, fim = pos;
+        while (true) {
+            const prox = part.blocks.getOrNull(fim.plus(b.forward));
+            if (!prox || prox.orientation != b.orientation || prox.type != b.type)
+                break;
+            fim = fim.plus(b.forward);
+            n++;
+        }
+        const origem = pos.times(0.5).plus(b.right.plus(b.up).times(0.5));
+        const local = new Tr([b.right.x, b.up.x, b.forward.x, b.right.y, b.up.y, b.forward.y, b.right.z, b.up.z, b.forward.z], [origem.x, origem.y, origem.z]);
+        const W = M.vezes(local);
+        out.push({
+            tipo: b.type == BlockType.AxleHole ? "cruz" : "pino",
+            mat: W.mat4(u),
+            L: n * 0.5 * u,
+            abreIni: livre(pos.minus(b.forward), b),
+            abreFim: livre(fim.plus(b.forward), b),
+            face: m.edgeMargin * u,
+            rebaixo: true
+        });
+    }
+    return out;
+}
+function cortesDaViga(parte, M, m) {
+    const u = m.technicUnit, t = espessuraViga(parte.viga, m);
+    const c = Grade8.caminhoViga(parte.viga);
+    const n = c.furos.length, out = [];
+    const mapa = parte.viga.furos || {};
+    const reb = t >= 6;
+    c.furos.forEach((f, i) => {
+        let tipo = mapa[i] != null ? mapa[i] : (mapa[i - n] != null ? mapa[i - n] : (parte.viga.padrao || "pino"));
+        if (tipo == "nenhum")
+            return;
+        // referencial do corte no núcleo: X = direção da viga, Z = eixo do furo
+        const ch = Math.cos(f.h), sh = Math.sin(f.h);
+        const nucleo = new Tr([ch, -sh, 0, sh, ch, 0, 0, 0, 1], [f.x, f.y, 0]);
+        const W = emMM(M, u).vezes(nucleoParaLocalMM(t)).vezes(nucleo);
+        out.push({ tipo: tipo == "cruz" ? "cruz" : "pino", mat: W.mat4(), L: t, abreIni: true, abreFim: true, face: 0, rebaixo: reb });
+    });
+    return out;
+}
+// núcleo da viga (mm) -> parte (mm): (x, y, z) -> (x, z - t/2, -y)
+function nucleoParaLocalMM(t) {
+    return new Tr([1, 0, 0, 0, 0, 1, 0, -1, 0], [0, -t / 2, 0]);
 }
 class Block {
     orientation;

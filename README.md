@@ -2,7 +2,7 @@
 
 Modelador de peças compatíveis com LEGO® Technic para impressão 3D, no navegador.
 
-- **Blocos** (`blocos/`): editor bloco a bloco, adaptado do [Part Designer](https://github.com/marian42/partdesigner) de Marian Kleineberg (MIT). Medidas padrão testadas na Bambu Lab P1S com PLA, interface em português, exporta STL, 3MF e peça do BrickLink Studio, funciona no celular.
+- **Blocos** (`blocos/`): editor bloco a bloco, adaptado do [Part Designer](https://github.com/marian42/partdesigner) de Marian Kleineberg (MIT). A peça é feita de **partes**: cada parte de blocos tem a própria grade, e qualquer parte pode ser presa num furo de outra e girada em qualquer ângulo (36,87°, 53,13°, 90°…). Também aceita partes do tipo **viga curva**. Ao salvar, o motor (`blocos/motor.js`, JSCAD) une todas as partes e recorta os furos de novo, para nenhum ficar tapado. Exporta STL, 3MF e peça do BrickLink Studio; funciona no celular.
 - **Vigas e curvas** (`vigas/`): vigas com trechos retos e curvos, ângulos na grade, suportes com parede. Usa JSCAD e three.js por CDN.
 
 ## Medidas testadas (P1S, PLA)
