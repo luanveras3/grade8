@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+
+<html lang="pt-BR">
+<head>
+    <meta charset="utf-8" />
+    <title>Grade8 · Blocos</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Grade8 · Blocos: criar peças compatíveis com LEGO&reg; Technic para impressão 3D. Baseado no Part Designer de Marian Kleineberg (licença MIT).">
+    <link rel="stylesheet" href="app.css" type="text/css" />
+</head>
+<body>
+    <div class="sidebar">
+        <header class="topo">
+            <div class="marca"><span class="logo">G8</span><b>Grade8</b><span class="sub">Blocos</span></div>
+            <a class="ir" href="vigas.html">Vigas e curvas →</a>
+        </header>
+        <details open>
+            <summary>Peça</summary>
+            <div class="part-buttons">
+                <button id="save-stl" class="principal">Salvar STL</button>
+                <button id="save-3mf">Salvar 3MF</button>
+                <button id="save-studio">Peça do Studio</button>
+                <button id="share">Copiar código</button>
+                <button id="clear" class="perigo">Limpar</button>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Visual</span>
+                <select id="style">
+                    <option value="0">Contorno</option>
+                    <option value="1">Sólido</option>
+                    <option value="2">Arame</option>
+                    <option value="3">Sólido + arame</option>
+                </select>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Nome da peça</span>
+                <input type="text" id="partName" placeholder="Sem nome">
+            </div>
+            <div class="group codigo">
+                <span class="measurementhint">Código da peça</span>
+                <input type="text" id="part-code" placeholder="part=..." spellcheck="false" autocomplete="off">
+                <button id="paste-code" class="mini">Abrir</button>
+            </div>
+        </details>
+        <details id="blockeditor" open>
+            <summary>Editar bloco</summary>
+            <div class="group" id="type">
+                <span class="editorhint">Tipo</span>
+                <input type="radio" id="pinhole" name="type" value="pinhole" checked>
+                <label class="radiolabel" for="pinhole">Furo pino</label>
+
+                <input type="radio" id="axlehole" name="type" value="axlehole">
+                <label class="radiolabel" for="axlehole">Furo cruz</label>
+
+                <input type="radio" id="pin" name="type" value="pin">
+                <label class="radiolabel" for="pin">Pino</label>
+
+                <input type="radio" id="axle" name="type" value="axle">
+                <label class="radiolabel" for="axle">Eixo</label>
+
+                <input type="radio" id="solid" name="type" value="solid">
+                <label class="radiolabel" for="solid">Maciço</label>
+
+                <input type="radio" id="balljoint" name="type" value="balljoint">
+                <label class="radiolabel" for="balljoint">Bola</label>
+            </div>
+            <div class="group" id="orientation">
+                <span class="editorhint">Direção</span>
+                <input type="radio" id="x" name="orientation" value="x" checked>
+                <label class="radiolabel x" for="x">X</label>
+            
+                <input type="radio" id="y" name="orientation" value="y">
+                <label class="radiolabel y" for="y">Y</label>
+            
+                <input type="radio" id="z" name="orientation" value="z">
+                <label class="radiolabel z" for="z">Z</label>
+            </div>
+            <div class="group" id="size">
+                <span class="editorhint">Tamanho</span>            
+                <input type="radio" id="full" name="blocksize" value="full" checked>
+                <label class="radiolabel" for="full">Bloco inteiro</label>
+
+                <input type="radio" id="half" name="blocksize" value="half">
+                <label class="radiolabel" for="half">Meio bloco</label>
+            </div>
+            <div class="group" id="rounded">
+                <span class="editorhint">Bordas</span>
+                <input type="radio" id="true" name="rounded" value="true" checked>
+                <label class="radiolabel" for="true">Arredondadas</label>
+            
+                <input type="radio" id="false" name="rounded" value="false">
+                <label class="radiolabel" for="false">Retas</label>
+            </div>
+            <div class="group">
+                <span class="editorhint"></span>
+                <button id="remove">Apagar bloco</button>
+            </div>
+        </details>
+        <details id="catalog">
+            <summary>Catálogo (peças LEGO prontas)</summary>
+        </details>
+        <details>
+            <summary>Medidas (padrão: Bambu P1S testado)</summary>
+            <p class="fineprint dica">Furo de pino Ø4,9, rebaixo Ø6,2 × 0,9 e braço da cruz 1,9 já vêm testados na P1S com PLA. Para outra impressora, mude aqui e toque em Aplicar.</p>
+            <div class="group">
+                <span class="measurementhint">Passo Technic</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="technicUnit">
+                <span class="unit">mm</span>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Segmentos por quarto de volta</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="subdivisionsPerQuarter">
+            </div>
+            <div class="group">
+                <span class="measurementhint">Recuo da borda</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="edgeMargin">
+                <span class="unit">mm</span>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Diâmetro do rebaixo</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="interiorRadius">
+                <span class="unit">mm</span>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Diâmetro do furo de pino</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="pinHoleRadius">
+                <span class="unit">mm</span>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Profundidade do rebaixo</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="pinHoleOffset">
+                <span class="unit">mm</span>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Largura do braço da cruz</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="axleHoleSize">
+                <span class="unit">mm</span>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Diâmetro do pino</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="pinRadius">
+                <span class="unit">mm</span>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Ressalto do pino</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="pinLipRadius">
+                <span class="unit">mm</span>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Segmentos do ressalto</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="lipSubdivisions">
+            </div>
+            <div class="group">
+                <span class="measurementhint">Eixo: meia largura do braço</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="axleSizeInner">
+                <span class="unit">mm</span>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Eixo: meio comprimento</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="axleSizeOuter">
+                <span class="unit">mm</span>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Adaptador: comprimento</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="attachmentAdapterSize">
+                <span class="unit">mm</span>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Adaptador: diâmetro</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="attachmentAdapterRadius">
+                <span class="unit">mm</span>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Fundo do furo cego</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="interiorEndMargin">
+                <span class="unit">mm</span>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Bola: diâmetro</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="ballRadius">
+                <span class="unit">mm</span>
+            </div>
+            <div class="group">
+                <span class="measurementhint">Bola: diâmetro da base</span>
+                <a href="#" class="reset" title="Voltar ao padrão">padrão</a>
+                <input class="measurement" type="text" id="ballBaseRadius">
+                <span class="unit">mm</span>
+            </div>
+            <div class="group">
+                <div class="cell"><button id="resetmeasurements">Voltar ao padrão</button></div>
+                <div class="cell"><button id="applymeasurements" class="principal">Aplicar</button></div>
+            </div>
+        </details>
+
+        <details open>
+            <summary>Atalhos e créditos</summary>
+            <p>Monte a peça bloco a bloco: arraste as setas coloridas para mover o cursor e escolha o tipo de cada bloco. No computador: botão direito gira, Shift ou botão do meio arrasta, a roda dá zoom. No celular: um dedo gira, dois dedos dão zoom e arrastam.</p>
+            <p>
+            <table>
+                <tr>
+                    <td><span class="key">1</span> <span class="key">2</span> <span class="key">3</span>
+                        <span class="key">4</span> <span class="key">5</span> <span class="key">6</span>
+                    </td>
+                    <td>tipo do bloco</td>
+                </tr>
+                <tr>
+                    <td><span class="key">x</span> <span class="key">y</span> <span class="key">z</span></td>
+                    <td>direção</td>
+                </tr>
+                <tr>
+                    <td><span class="key">←</span> <span class="key">→</span> <span class="key">↑</span>
+                        <span class="key">↓</span> <span class="key">PgUp</span> <span class="key">PgDown</span>
+                    </td>
+                    <td>
+                        mover o cursor
+                    </td>
+                </tr>
+                <tr>
+                    <td>
+                        <span class="key">Del</span>, <span class="key">BkSp</span>
+                    </td>
+                    <td>
+                        apagar bloco
+                    </td>
+                </tr>
+            </table>
+            </p>
+            <p class="fineprint">Baseado no <b>Part Designer</b> de Marian Kleineberg (<a href="https://github.com/marian42/partdesigner" target="_blank" rel="noopener">github.com/marian42/partdesigner</a>), licença MIT. Adaptado para o Grade8: medidas da P1S, português, 3MF, toque e sessão guardada. Texto da licença: <a href="LICENSE.txt" target="_blank">LICENSE.txt</a>.</p>
+            <p class="fineprint">LEGO&reg; é marca registrada do LEGO Group, que não patrocina nem endossa este projeto.</p>
+        </details>
+    </div>
+    <div class="canvas-container">
+        <canvas id="canvas"></canvas>
+    </div>
+    <div id="toast" role="status" aria-live="polite"></div>
+    
+    <script src="app.js"></script>
+</body>
+</html>

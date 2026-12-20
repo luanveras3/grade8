@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grade8 · Vigas e curvas</title>
+<meta name="claude:search" content="Modelador paramétrico 3D no navegador para peças compatíveis com Technic na grade de 8 mm: vigas retas, em ângulo e curvas, e suportes com furos de pino e de cruz. A pessoa monta a peça por formulários ou por código JavaScript, vê o resultado em 3D e exporta STL, 3MF ou peça customizada LDraw para o BrickLink Studio. Parecido com um customizador do OpenSCAD, com visual limpo em verde e branco.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#07130d);--ink:light-dark(#0b0b10,#e8f3ee);--mut:light-dark(#5b6170,#93a89e);--line:light-dark(#e3e6ea,#1d3328);--mist:light-dark(#eafaf2,#0d2419);--acc:#00a862;--acc2:light-dark(#007a47,#3fd896);--warn:light-dark(#b45309,#f5a524);--err:light-dark(#b42318,#ff7a6b);--panel:light-dark(#f7f8f9,#0b1a13)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow:hidden;display:grid;grid-template-rows:auto 1fr}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;margin:0;line-height:1.1}
+button,select,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--acc);color:#fff;flex-wrap:wrap}
+header h1{font-size:22px;letter-spacing:-.01em;display:flex;align-items:baseline;gap:8px}
+header h1 small{font:500 13px Inter,sans-serif;opacity:.85}
+header .sp{flex:1}
+.acoes{display:flex;gap:8px;align-items:center}
+@media(max-width:860px){header{padding:8px 12px;gap:6px}header h1 small{display:none}.acoes{width:100%;overflow-x:auto;scrollbar-width:none}.acoes>*{flex:none}.leg,#nTempo,#nTempo+span{display:none}.nums{gap:14px}.nums b{font-size:17px}}
+header select{width:auto;max-width:220px}
+header select,header button{min-height:40px;border-radius:8px;border:1px solid #ffffff66;background:#ffffff1f;color:#fff;padding:0 12px}
+header select option{color:#0b0b10}
+header button.sol{background:#fff;color:#00603a;border-color:#fff;font-weight:600}
+header button:hover{background:#ffffff33}header button.sol:hover{background:#eafaf2}
+</style>
+<header>
+  <h1>Grade8 <small>vigas e curvas · grade de 8 mm</small></h1>
+  <a href="index.html" style="color:#fff;font-weight:600;text-decoration:none;margin-left:12px;white-space:nowrap">← Blocos</a>
+  <span class="sp"></span>
+  <div class="acoes">
+  <select id="exemplo" aria-label="Exemplos"><option value="">Exemplos…</option></select>
+  <button id="bAbrir" type="button">Abrir projeto</button>
+  <button id="bSalvar" type="button">Salvar projeto</button>
+  <button id="bDat" type="button" title="Peça customizada para o BrickLink Studio">Studio (.dat)</button>
+  <button id="b3mf" type="button">3MF</button>
+  <button id="bStl" type="button" class="sol">Exportar STL</button>
+  </div>
+  <input id="arquivo" type="file" accept=".json,application/json" hidden>
+</header>
+
+<style>
+main{display:grid;grid-template-columns:400px minmax(0,1fr);min-height:0}
+aside{border-right:1px solid var(--line);display:grid;grid-template-rows:auto 1fr;min-height:0;background:var(--panel)}
+.abas{display:flex;border-bottom:1px solid var(--line)}
+.abas button{flex:1;min-height:46px;border:0;background:none;font-weight:600;color:var(--mut);border-bottom:3px solid transparent}
+.abas button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--acc)}
+.pag{overflow:auto;padding:16px;display:none}
+.pag.on{display:block}
+.vista{position:relative;min-height:0;background:radial-gradient(circle at 50% 40%,var(--mist),var(--bg) 70%)}
+#cena{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+@media(max-width:860px){body{overflow:auto}main{grid-template-columns:1fr;grid-template-rows:55vh auto}.vista{order:-1}aside{border-right:0;border-top:1px solid var(--line)}.pag{overflow:visible}}
+</style>
+<main>
+<aside>
+  <div class="abas" role="tablist">
+    <button role="tab" id="tVisual" aria-selected="true" data-p="pVisual">Peça</button>
+    <button role="tab" id="tCodigo" aria-selected="false" data-p="pCodigo">Código</button>
+    <button role="tab" id="tAjustes" aria-selected="false" data-p="pAjustes">Ajustes</button>
+  </div>
+
+  <style>
+  .grupo{margin-bottom:18px}
+  .grupo h3{font-size:15px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center}
+  label.c{display:grid;grid-template-columns:1fr 120px;align-items:center;gap:8px;margin:6px 0;font-size:14px}
+  input[type=number],input[type=text],select{min-height:40px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:0 10px;font-size:16px;width:100%}
+  .tipo{display:flex;gap:6px;margin-bottom:14px}
+  .tipo button{flex:1;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--bg);font-weight:600}
+  .tipo button[aria-pressed=true]{background:var(--acc);color:#fff;border-color:var(--acc)}
+  .seg{border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:10px;margin-bottom:8px}
+  .seg .l1{display:grid;grid-template-columns:28px 92px 1fr 1fr 40px;gap:6px;align-items:center}
+  .seg .n{font:700 14px "Space Grotesk",Inter,sans-serif;color:var(--mut);text-align:center}
+  .seg small{display:block;font-size:12px;color:var(--mut);margin-top:6px}
+  .seg .ok{color:var(--acc2)}.seg .no{color:var(--warn)}
+  .chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+  .chip{min-height:30px;padding:0 9px;border-radius:15px;border:1px solid var(--line);background:var(--mist);font-size:13px}
+  .x{min-height:40px;border:1px solid var(--line);border-radius:8px;background:none;font-size:18px;line-height:1}
+  .mais{display:flex;gap:6px}
+  .mais button,.btn{min-height:40px;padding:0 12px;border-radius:8px;border:1px dashed var(--acc);background:none;color:var(--acc2);font-weight:600}
+  .furos{display:flex;flex-wrap:wrap;gap:5px}
+  .fu{width:44px;height:44px;border-radius:50%;border:2px solid var(--line);background:var(--bg);font:700 12px "Space Grotesk",Inter,sans-serif;display:grid;place-items:center;line-height:1}
+  .fu[data-t=pino]{border-color:var(--acc);background:var(--mist)}
+  .fu[data-t=cruz]{border-color:var(--ink);background:var(--ink);color:var(--bg)}
+  .fu[data-t=nenhum]{border-style:dashed;color:var(--mut)}
+  .fu.fora{box-shadow:0 0 0 3px var(--warn)}
+  .legenda{font-size:12px;color:var(--mut);margin-top:6px}
+  .grade{display:grid;gap:3px;margin-top:6px;width:max-content;max-width:100%;overflow:auto}
+  .grade button{width:34px;height:34px;padding:0;border-radius:6px;border:1px solid var(--line);background:var(--bg);font:700 11px "Space Grotesk",Inter,sans-serif}
+  .grade button[data-t=pino]{background:var(--mist);border-color:var(--acc);color:var(--acc2)}
+  .grade button[data-t=cruz]{background:var(--ink);color:var(--bg)}
+  .lin{display:grid;grid-template-columns:repeat(3,1fr) 40px;gap:6px;margin:6px 0}
+  .lin.j{grid-template-columns:repeat(5,1fr) 40px}
+  .lin input{padding:0 6px}
+  .cab{display:grid;grid-template-columns:repeat(3,1fr) 40px;gap:6px;font-size:12px;color:var(--mut)}
+  .cab.j{grid-template-columns:repeat(5,1fr) 40px}
+  .aviso{border-left:3px solid var(--warn);background:var(--mist);padding:8px 10px;border-radius:6px;font-size:13px;margin:8px 0}
+  </style>
+  <section class="pag on" id="pVisual" role="tabpanel">
+    <div class="tipo">
+      <button type="button" id="ehViga" aria-pressed="true">Viga</button>
+      <button type="button" id="ehSuporte" aria-pressed="false">Suporte</button>
+    </div>
+    <div id="bloqueio" class="aviso" hidden>Esta peça foi feita no código com recursos que o modo visual não mostra. Edite no código ou carregue um exemplo para voltar ao modo visual.</div>
+    <div id="formViga"></div>
+    <div id="formSuporte" hidden></div>
+  </section>
+
+  <style>
+  #codigo{width:100%;min-height:300px;height:44vh;resize:vertical;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:12px;font:14px/1.5 "JetBrains Mono",ui-monospace,monospace;tab-size:2;white-space:pre}
+  .barra{display:flex;gap:8px;align-items:center;margin:8px 0}
+  .barra .run{min-height:40px;padding:0 14px;border-radius:8px;border:0;background:var(--acc);color:#fff;font-weight:600}
+  .barra small{color:var(--mut)}
+  #erro{color:var(--err);font:13px/1.4 "JetBrains Mono",monospace;white-space:pre-wrap;margin:6px 0}
+  details{margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
+  summary{cursor:pointer;font-weight:600;min-height:32px}
+  details pre{font:12.5px/1.5 "JetBrains Mono",monospace;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto}
+  </style>
+  <section class="pag" id="pCodigo" role="tabpanel">
+    <div class="barra"><button class="run" id="bRodar" type="button">Executar</button><small>Ctrl+Enter · atualiza sozinho ao digitar</small></div>
+    <textarea id="codigo" spellcheck="false" aria-label="Código da peça"></textarea>
+    <div id="erro"></div>
+    <details open><summary>Referência rápida</summary>
+<pre>// 1 unidade = 1 furo = 8 mm. Termine com return.
+Viga({ espessura: 'cheia' | 'meia' | mm, largura })
+  .reta(furos, giro°)      // giro antes do trecho (+ = esquerda)
+  .curva(furos, ângulo°)   // raio calculado p/ furos a 8 mm
+  .furo(i, 'pino'|'cruz'|'nenhum')  // i = 0.., -1 = último
+
+Suporte({ colunas, linhas, espessura, raio })
+  .furo(c, l, tipo) .linhaDeFuros(l) .todosOsFuros()
+  .parede({ lado: 'frente'|'tras'|'esq'|'dir', altura, espessura, furos })
+  .parafuso(x, y, Ø)       // mm, a partir do canto
+  .janela(x, y, larg, alt, raio)
+
+// Sólidos livres (mm), para o que fugir disso:
+peca(Viga().reta(4))        // vira sólido
+cilindro(r, altura, x, y, z)  caixa(sx, sy, sz, x, y, z)
+furoPino(z0, z1)  furoCruz(z0, z1, giro)
+unir(a, b, ...)  tirar(a, b, ...)  mover(x, y, z, s)
+girar(graus, s, 'x'|'y'|'z')
+J = biblioteca JSCAD completa
+// Lista = une tudo: return [Viga().reta(3), outro]</pre>
+    </details>
+  </section>
+
+  <section class="pag" id="pAjustes" role="tabpanel">
+    <div class="grupo"><h3>Perfil de tolerância</h3>
+      <p class="legenda" style="margin-top:0">Valores testados numa Bambu Lab P1S em PLA: pinos e eixos encaixaram certo. Em outra impressora ou filamento, imprima um furo de teste antes.</p>
+      <div id="formPerfil"></div>
+      <button class="btn" id="bRestaurar" type="button" style="margin-top:8px">Restaurar valores da P1S</button>
+    </div>
+  </section>
+</aside>
+
+<style>
+.info{position:absolute;left:12px;right:12px;bottom:12px;display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;pointer-events:none}
+.card{pointer-events:auto;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(6px);border:1px solid var(--line);border-radius:12px;padding:10px 14px}
+.nums{display:flex;gap:18px;flex-wrap:wrap}
+.nums div{display:grid}
+.nums b{font:700 20px "Space Grotesk",Inter,sans-serif;line-height:1.1}
+.nums span{font-size:12px;color:var(--mut)}
+.nums .na b{color:var(--acc2)}.nums .fo b{color:var(--warn)}
+#avisos{max-width:420px;font-size:13px}
+#avisos p{margin:2px 0;color:var(--warn)}
+.ctl{position:absolute;top:12px;right:12px;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.ctl button{min-height:38px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:color-mix(in srgb,var(--bg) 90%,transparent);font-size:13px;font-weight:600}
+.ctl button[aria-pressed=true]{border-color:var(--acc);color:var(--acc2)}
+#carregando{position:absolute;inset:0;display:grid;place-items:center;color:var(--mut);font:500 15px Inter}
+#toast{position:absolute;top:12px;left:12px;max-width:min(420px,70%);background:var(--ink);color:var(--bg);padding:10px 14px;border-radius:10px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none}
+#toast.on{opacity:1}
+.leg{display:flex;gap:12px;font-size:12px;color:var(--mut);margin-top:6px}
+@media(max-width:860px){.info .leg{display:none}}
+.leg i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:-1px}
+</style>
+<section class="vista" aria-label="Visualização 3D">
+  <canvas id="cena"></canvas>
+  <div id="carregando">Carregando o motor 3D…</div>
+  <div class="ctl">
+    <button type="button" id="v3d" aria-pressed="true">3D</button>
+    <button type="button" id="vTopo" aria-pressed="false">Topo</button>
+    <button type="button" id="vGrade" aria-pressed="true">Grade</button>
+    <button type="button" id="vMarca" aria-pressed="true">Furos</button>
+  </div>
+  <div id="toast" role="status"></div>
+  <div class="info">
+    <div class="card">
+      <div class="nums">
+        <div><b id="nDim">–</b><span>medidas (mm)</span></div>
+        <div><b id="nPeso">–</b><span>PLA, peça maciça</span></div>
+        <div id="cGrade"><b id="nGrade">–</b><span id="lGrade">pontas na grade</span></div>
+        <div><b id="nTempo">–</b><span>cálculo</span></div>
+      </div>
+      <div class="leg"><span><i style="background:#00a862"></i>furo na grade</span><span><i style="background:#f5a524"></i>fora da grade</span></div>
+    </div>
+    <div class="card" id="avisos" hidden></div>
+  </div>
+</section>
+</main>
+
+<script src="core.js"></script>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.178.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.178.0/examples/jsm/"}}
+</script>
+<script type="module">
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const toast = (t, ms = 3200) => { const e = $('toast'); e.textContent = t; e.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove('on'), ms); };
+
+const G = self.Grade8;
+const { PERFIL_P1S, angulosNaGrade, specParaCodigo, paraSTL, para3MF, paraLDraw } = G;
+
+// ---------------- exemplos ----------------
+const EXEMPLOS = {
+  'Viga reta de 7 furos': { tipo: 'viga', espessura: 'cheia', segmentos: [{ tipo: 'reta', furos: 6, angulo: 0 }], furos: {} },
+  'Viga 3-4-5 (53,13°, na grade)': { tipo: 'viga', espessura: 'cheia', segmentos: [{ tipo: 'reta', furos: 2, angulo: 0 }, { tipo: 'reta', furos: 5, angulo: 53.13 }, { tipo: 'reta', furos: 2, angulo: -53.13 }], furos: {} },
+  'Viga em L 90° com cruz nas pontas': { tipo: 'viga', espessura: 'cheia', segmentos: [{ tipo: 'reta', furos: 4, angulo: 0 }, { tipo: 'reta', furos: 2, angulo: 90 }], furos: { 0: 'cruz', '-1': 'cruz' } },
+  'Viga curva 90° (meia)': { tipo: 'viga', espessura: 'meia', segmentos: [{ tipo: 'reta', furos: 2, angulo: 0 }, { tipo: 'curva', furos: 5, angulo: 90 }, { tipo: 'reta', furos: 2, angulo: 0 }], furos: {} },
+  'Suporte em L para sensor': { tipo: 'suporte', colunas: 5, linhas: 3, espessura: 'meia', raio: 2, furos: { '0,0': 'pino', '1,0': 'pino', '2,0': 'pino', '3,0': 'pino', '4,0': 'pino' }, parede: { lado: 'tras', altura: 2, espessura: 'meia', furos: 'pino' }, parafusos: [{ x: 8, y: 16, d: 2.2 }, { x: 32, y: 16, d: 2.2 }], janelas: [] },
+  'Placa adaptadora com janela': { tipo: 'suporte', colunas: 7, linhas: 5, espessura: 'meia', raio: 3, furos: { '0,0': 'pino', '6,0': 'pino', '0,4': 'pino', '6,4': 'pino', '3,0': 'cruz', '3,4': 'cruz' }, parafusos: [{ x: 12, y: 12, d: 3.2 }, { x: 44, y: 12, d: 3.2 }, { x: 12, y: 28, d: 3.2 }, { x: 44, y: 28, d: 3.2 }], janelas: [{ x: 18, y: 14, w: 20, h: 12, r: 2 }] },
+};
+const EXEMPLO_CODIGO = `// Viga com uma torre de 12 mm e furo de pino em pé
+const base = peca(Viga().reta(4).furo(2, 'nenhum'))
+const torre = cilindro(3.7, 12, 16, 0)
+return tirar(unir(base, torre), mover(16, 0, 0, furoPino(0, 12)))`;
+for (const k of [...Object.keys(EXEMPLOS), 'Código livre: viga com ressalto']) $('exemplo').add(new Option(k, k));
+
+// ---------------- estado ----------------
+const CHAVE = 'grade8:v1';
+let S = { spec: clone(EXEMPLOS['Viga 3-4-5 (53,13°, na grade)']), codigo: '', perfil: { ...PERFIL_P1S }, aba: 'pVisual', visualOk: true, nome: 'peca' };
+const memo = { viga: null, suporte: null };
+function clone(o) { return JSON.parse(JSON.stringify(o)); }
+function carregarSalvo(d) {
+  if (!d || typeof d !== 'object') return;
+  if (d.spec && (d.spec.tipo === 'viga' || d.spec.tipo === 'suporte')) S.spec = d.spec;
+  if (typeof d.codigo === 'string') S.codigo = d.codigo;
+  if (d.perfil) S.perfil = { ...PERFIL_P1S, ...d.perfil };
+  if (typeof d.visualOk === 'boolean') S.visualOk = d.visualOk;
+  if (d.aba) S.aba = d.aba;
+}
+try { carregarSalvo(JSON.parse(localStorage.getItem(CHAVE) || 'null')); } catch (e) {}
+function guardar() {
+  try { localStorage.setItem(CHAVE, JSON.stringify(S)); } catch (e) {}
+}
+if (!S.codigo) S.codigo = specParaCodigo(S.spec);
+
+// ---------------- 3D ----------------
+const THREE = await import('three');
+const { OrbitControls } = await import('three/addons/controls/OrbitControls.js');
+const cv = $('cena');
+const ren = new THREE.WebGLRenderer({ canvas: cv, antialias: true, alpha: true });
+ren.setPixelRatio(Math.min(devicePixelRatio, 2));
+const cena = new THREE.Scene();
+const cam = new THREE.PerspectiveCamera(35, 1, 0.5, 5000);
+cam.up.set(0, 0, 1);
+const ctl = new OrbitControls(cam, cv); ctl.enableDamping = true;
+cena.add(new THREE.HemisphereLight(0xffffff, 0x445544, 1.6));
+const sol = new THREE.DirectionalLight(0xffffff, 1.8); sol.position.set(60, -80, 140); cena.add(sol);
+const sol2 = new THREE.DirectionalLight(0xffffff, .6); sol2.position.set(-80, 60, 40); cena.add(sol2);
+const mat = new THREE.MeshStandardMaterial({ color: 0x00a862, roughness: .55, metalness: .05 });
+let malha = null, marcas = new THREE.Group(), grade = new THREE.Group();
+cena.add(marcas, grade);
+function desenharGrade(cx) {
+  grade.clear();
+  const [a, b] = [cx.min, cx.max], pad = 16;
+  const x0 = Math.floor((a[0] - pad) / 8) * 8, x1 = Math.ceil((b[0] + pad) / 8) * 8;
+  const y0 = Math.floor((a[1] - pad) / 8) * 8, y1 = Math.ceil((b[1] + pad) / 8) * 8;
+  const pts = [];
+  for (let x = x0; x <= x1; x += 8) pts.push(x, y0, 0, x, y1, 0);
+  for (let y = y0; y <= y1; y += 8) pts.push(x0, y, 0, x1, y, 0);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  const escuro = matchMedia('(prefers-color-scheme: dark)').matches && document.documentElement.dataset.theme !== 'light' || document.documentElement.dataset.theme === 'dark';
+  const l = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: escuro ? 0x2a5040 : 0xc9d6cf, transparent: true, opacity: .9 }));
+  l.position.z = a[2] - 0.05; grade.add(l);
+  const dots = []; for (let x = x0; x <= x1; x += 8) for (let y = y0; y <= y1; y += 8) dots.push(x + 4, y + 4, a[2] - 0.04);
+  // pontos de furo da grade ficam nos centros das células? Não: furos ficam nas interseções.
+}
+function desenharMarcas(furos) {
+  marcas.clear();
+  const ring = new THREE.RingGeometry(2.9, 3.5, 32);
+  for (const f of furos) {
+    const m = new THREE.Mesh(ring, new THREE.MeshBasicMaterial({ color: f.grade ? 0x00a862 : 0xf5a524, side: THREE.DoubleSide, depthTest: false, transparent: true, opacity: .95 }));
+    m.renderOrder = 2;
+    if (f.eixo === 'z') m.position.set(f.x, f.y, f.z * 2 + 0.3);
+    else if (f.eixo === 'y') { m.position.set(f.x, f.y, f.z); m.rotation.x = Math.PI / 2; }
+    else { m.position.set(f.x, f.y, f.z); m.rotation.y = Math.PI / 2; }
+    marcas.add(m);
+  }
+}
+let caixaAtual = null, modoTopo = false, primeira = true;
+function enquadrar() {
+  if (!caixaAtual) return;
+  const [a, b] = [caixaAtual.min, caixaAtual.max];
+  const c = new THREE.Vector3((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2);
+  const r = Math.max(b[0] - a[0], b[1] - a[1], b[2] - a[2], 20);
+  const d = r / Math.tan(cam.fov * Math.PI / 360) * (cam.aspect < 1 ? 1.25 / cam.aspect : .95);
+  ctl.target.copy(c);
+  if (modoTopo) cam.position.set(c.x, c.y - 0.001, c.z + d);
+  else cam.position.set(c.x + d * .55, c.y - d * .75, c.z + d * .6);
+  ctl.update();
+}
+function tamanho() {
+  const r = cv.parentElement.getBoundingClientRect();
+  ren.setSize(r.width, r.height, false); cam.aspect = r.width / Math.max(1, r.height); cam.updateProjectionMatrix();
+}
+new ResizeObserver(tamanho).observe(cv.parentElement);
+(function loop() { ctl.update(); ren.render(cena, cam); requestAnimationFrame(loop); })();
+
+// ---------------- motor ----------------
+// O cálculo roda num Web Worker. Se o navegador não deixar, roda aqui mesmo.
+const JSCAD_URL = 'https://cdn.jsdelivr.net/npm/@jscad/modeling@2.12.5/dist/jscad-modeling.min.js';
+let worker = null, local = null, seq = 0;
+const pendentes = new Map();
+function motorLocal() {
+  return new Promise((ok, erro) => {
+    if (self.jscadModeling) return ok(G.criarNucleo(self.jscadModeling));
+    const sc = document.createElement('script');
+    sc.src = JSCAD_URL; sc.onload = () => ok(G.criarNucleo(self.jscadModeling)); sc.onerror = () => erro(new Error('não carregou o JSCAD'));
+    document.head.append(sc);
+  });
+}
+async function iniciarMotor() {
+  try {
+    const w = new Worker('worker.js');
+    const pronto = await new Promise((ok, erro) => {
+      const t = setTimeout(() => erro(new Error('tempo esgotado')), 20000);
+      w.onmessage = e => { if ('pronto' in e.data) { clearTimeout(t); e.data.pronto ? ok(true) : erro(new Error(e.data.falha)); } };
+      w.onerror = e => { clearTimeout(t); erro(new Error(e.message || 'erro no worker')); };
+    });
+    if (pronto) {
+      w.onmessage = e => { const p = pendentes.get(e.data.id); if (p) { pendentes.delete(e.data.id); p(e.data); } };
+      worker = w; return;
+    }
+  } catch (e) { console.warn('Worker indisponível, calculando na página:', e.message); }
+  local = await motorLocal();
+}
+function pedir(entrada, perfil) {
+  const id = ++seq;
+  if (worker) return new Promise(ok => { pendentes.set(id, ok); worker.postMessage({ id, entrada, perfil }); }).then(d => ({ ...d, id }));
+  const t0 = performance.now();
+  try { const r = local.calcular(entrada, perfil); r.ms = performance.now() - t0; return Promise.resolve({ id, r }); }
+  catch (e) { return Promise.resolve({ id, erro: e.message || String(e) }); }
+}
+try { await iniciarMotor(); }
+catch (e) {
+  $('carregando').textContent = 'Não consegui carregar o motor 3D. Recarregue a página; se continuar, me avise. Detalhe: ' + (e && e.message || e);
+  throw e;
+}
+$('carregando').remove();
+let ultimo = null;
+
+let ultimoPedido = 0;
+async function calcular(origem) {
+  const d = await pedir(origem === 'codigo' ? S.codigo : clone(S.spec), S.perfil);
+  if (d.id < ultimoPedido) return; // chegou depois de um pedido mais novo
+  ultimoPedido = d.id;
+  if (d.erro) {
+    $('erro').textContent = 'Erro: ' + d.erro;
+    if (origem !== 'codigo') toast('Erro ao gerar a peça: ' + d.erro);
+    return;
+  }
+  const r = d.r;
+  $('erro').textContent = '';
+  ultimo = r;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(r.vert, 3)); g.setIndex(new THREE.BufferAttribute(r.tri, 1));
+  const gf = g.toNonIndexed(); gf.computeVertexNormals(); g.dispose();
+  if (malha) { malha.geometry.dispose(); cena.remove(malha); }
+  malha = new THREE.Mesh(gf, mat); cena.add(malha);
+  const cx = r.caixa; caixaAtual = cx;
+  desenharGrade(cx); desenharMarcas(r.furos);
+  marcas.visible = $('vMarca').getAttribute('aria-pressed') === 'true';
+  grade.visible = $('vGrade').getAttribute('aria-pressed') === 'true';
+  if (primeira) { primeira = false; enquadrar(); }
+  const dx = cx.max.map((v, i) => v - cx.min[i]);
+  $('nDim').textContent = dx.map(v => v.toFixed(1).replace('.', ',')).join(' × ');
+  $('nPeso').textContent = (r.volume * 1.24 / 1000).toFixed(1).replace('.', ',') + ' g';
+  // Viga: o que importa é a ponta de cada trecho cair na grade (é onde ela se conecta).
+  let ok, tot;
+  if (r.trechos.length) { tot = r.trechos.length + 1; ok = 1 + r.trechos.filter(t => t.fimNaGrade).length; $('lGrade').textContent = 'pontas na grade'; }
+  else { tot = r.furos.length; ok = r.furos.filter(f => f.grade).length; $('lGrade').textContent = 'furos na grade'; }
+  $('nGrade').textContent = tot ? `${ok} de ${tot}` : '–';
+  $('cGrade').className = tot ? (ok === tot ? 'na' : 'fo') : '';
+  $('nTempo').textContent = Math.round(r.ms) + ' ms';
+  const av = $('avisos'); av.innerHTML = '';
+  const lista = [...r.avisos];
+  if (Math.max(...dx) > 256) lista.push('Peça maior que 256 mm: não cabe na mesa da P1S.');
+  for (const t of lista) { const p = document.createElement('p'); p.textContent = t; av.append(p); }
+  av.hidden = !lista.length;
+  if (origem === 'codigo') {
+    if (r.spec) { S.spec = r.spec; S.visualOk = true; desenharForm(); }
+    else S.visualOk = false;
+    travarVisual();
+  }
+  if (S.spec.tipo === 'viga' && origem !== 'codigo') statusTrechos(r);
+  else if (S.spec.tipo === 'viga' && r.spec) statusTrechos(r);
+  marcarFurosFora(r);
+  guardar();
+}
+let tCalc;
+const agendar = (origem, ms = 90) => { clearTimeout(tCalc); tCalc = setTimeout(() => calcular(origem), ms); };
+
+// ---------------- formulários ----------------
+const TIPOS = ['pino', 'cruz', 'nenhum'];
+const prox = t => TIPOS[(TIPOS.indexOf(t) + 1) % TIPOS.length];
+const num = (v, d) => { const n = parseFloat(String(v).replace(',', '.')); return Number.isFinite(n) ? n : d; };
+
+function mudouVisual() {
+  S.visualOk = true; travarVisual();
+  S.codigo = specParaCodigo(S.spec); $('codigo').value = S.codigo;
+  agendar('visual');
+}
+
+function selEsp(id, v) {
+  const custom = v !== 'cheia' && v !== 'meia';
+  return `<select id="${id}"><option value="cheia"${v === 'cheia' ? ' selected' : ''}>Cheia (${S.perfil.cheia} mm)</option><option value="meia"${v === 'meia' ? ' selected' : ''}>Meia (${S.perfil.meia} mm)</option><option value="mm"${custom ? ' selected' : ''}>Outra (mm)…</option></select>${custom ? `<input type="number" id="${id}Mm" step="0.1" min="1" value="${esc(v)}" aria-label="Espessura em mm" style="margin-top:4px">` : ''}`;
+}
+function lerEsp(id) { const v = $(id).value; return v === 'mm' ? num($(id + 'Mm')?.value, 5) : v; }
+
+function totalFurosViga(s) { return 1 + s.segmentos.reduce((a, g) => a + Math.max(1, Math.round(+g.furos || 1)), 0); }
+
+function formViga() {
+  const s = S.spec;
+  const segs = s.segmentos.map((g, i) => `
+    <div class="seg" data-i="${i}">
+      <div class="l1">
+        <span class="n">${i + 1}</span>
+        <select data-k="tipo" aria-label="Tipo do trecho ${i + 1}"><option value="reta"${g.tipo !== 'curva' ? ' selected' : ''}>Reta</option><option value="curva"${g.tipo === 'curva' ? ' selected' : ''}>Curva</option></select>
+        <input type="number" data-k="furos" min="1" max="60" step="1" value="${esc(g.furos)}" aria-label="Furos do trecho ${i + 1}" title="Furos neste trecho">
+        <input type="number" data-k="angulo" step="0.01" value="${esc(g.angulo || 0)}" aria-label="${g.tipo === 'curva' ? 'Ângulo da curva' : 'Giro antes do trecho'} ${i + 1}" title="${g.tipo === 'curva' ? 'Ângulo total da curva' : 'Giro antes do trecho'}">
+        <button type="button" class="x" data-del="${i}" aria-label="Remover trecho ${i + 1}">×</button>
+      </div>
+      <small data-st="${i}">${g.tipo === 'curva' ? 'furos · ângulo total (+ esquerda)' : 'furos · giro antes (+ esquerda)'}</small>
+      <div class="chips" data-sug="${i}"></div>
+    </div>`).join('');
+  const nF = totalFurosViga(s);
+  const furos = Array.from({ length: nF }, (_, i) => {
+    const t = s.furos[i] ?? s.furos[i - nF] ?? 'pino';
+    return `<button type="button" class="fu" data-f="${i}" data-t="${t}" title="Furo ${i + 1}: ${t}">${i + 1}<br>${t === 'pino' ? '○' : t === 'cruz' ? '+' : '–'}</button>`;
+  }).join('');
+  $('formViga').innerHTML = `
+    <div class="grupo"><h3>Corpo</h3>
+      <label class="c">Espessura <span>${selEsp('vEsp', s.espessura)}</span></label>
+      <label class="c">Largura (mm) <input type="number" id="vLarg" step="0.1" min="4" value="${esc(s.largura ?? S.perfil.largura)}"></label>
+    </div>
+    <div class="grupo"><h3>Trechos <span class="legenda" style="margin:0">a partir do furo 1</span></h3>
+      ${segs}
+      <div class="mais"><button type="button" id="maisReta">+ Reta</button><button type="button" id="maisCurva">+ Curva</button></div>
+    </div>
+    <div class="grupo"><h3>Furos <span class="legenda" style="margin:0">toque para trocar</span></h3>
+      <div class="furos">${furos}</div>
+      <p class="legenda">○ pino · + cruz · – sem furo. Contorno laranja = fora da grade de 8 mm.</p>
+    </div>`;
+}
+function statusTrechos(r) {
+  if (S.spec.tipo !== 'viga') return;
+  let dir = 0, iniOk = true;
+  for (const tr of r.trechos) {
+    const el = document.querySelector(`[data-st="${tr.i}"]`), sug = document.querySelector(`[data-sug="${tr.i}"]`);
+    if (!el) { iniOk = tr.fimNaGrade; continue; }
+    const g = S.spec.segmentos[tr.i];
+    const fim = tr.fimNaGrade ? '<span class="ok">fim na grade ✓</span>' : '<span class="no">fim fora da grade</span>';
+    if (tr.tipo === 'curva') {
+      el.innerHTML = `Curva · raio ${tr.raio.toFixed(2).replace('.', ',')} mm · ${fim}`;
+      sug.innerHTML = '';
+      dir += +g.angulo || 0;
+    } else {
+      const antes = dir; dir = antes + (+g.angulo || 0);
+      el.innerHTML = `Direção ${fmtAng(dir)} · ${fim}`;
+      const n = Math.max(1, Math.round(+g.furos || 1));
+      const opts = new Set();
+      for (const a of angulosNaGrade(n)) for (const q of [0, 90, 180, 270]) for (const s of [a, -a]) opts.add(round2(norm(q + s)));
+      const atual = round2(norm(dir));
+      const lista = [...opts].filter(v => v !== atual).map(v => ({ v, rel: round2(rel(v - antes)) })).sort((a, b) => Math.abs(a.rel) - Math.abs(b.rel)).slice(0, 6);
+      sug.innerHTML = tr.fimNaGrade || !iniOk || !lista.length ? '' : '<span class="legenda" style="align-self:center">Fecha na grade com giro:</span>' + lista.map(o => `<button type="button" class="chip" data-ang="${tr.i}" data-v="${o.rel}">${fmtAng(o.rel)}</button>`).join('');
+    }
+    iniOk = tr.fimNaGrade;
+  }
+}
+const norm = a => ((a % 360) + 360) % 360;
+const rel = a => { a = norm(a); return a > 180 ? a - 360 : a; };
+const round2 = v => Math.round(v * 100) / 100;
+const fmtAng = a => String(round2(a)).replace('.', ',') + '°';
+function marcarFurosFora(r) {
+  if (S.spec.tipo !== 'viga') return;
+  document.querySelectorAll('.fu').forEach(b => { const f = r.furos[+b.dataset.f]; b.classList.toggle('fora', !!f && !f.grade); });
+}
+
+function formSuporte() {
+  const s = S.spec;
+  let cel = '';
+  for (let l = s.linhas - 1; l >= 0; l--) for (let c = 0; c < s.colunas; c++) {
+    const t = s.furos[`${c},${l}`] || 'nenhum';
+    cel += `<button type="button" data-c="${c},${l}" data-t="${t}" aria-label="Furo coluna ${c + 1} linha ${l + 1}: ${t}">${t === 'pino' ? '○' : t === 'cruz' ? '+' : ''}</button>`;
+  }
+  const pa = s.parede || { lado: 'nenhum', altura: 1, espessura: 'meia', furos: 'pino' };
+  const opt = (v, l, a) => `<option value="${v}"${a === v ? ' selected' : ''}>${l}</option>`;
+  $('formSuporte').innerHTML = `
+    <div class="grupo"><h3>Placa</h3>
+      <label class="c">Colunas (furos) <input type="number" id="sCol" min="1" max="30" step="1" value="${esc(s.colunas)}"></label>
+      <label class="c">Linhas (furos) <input type="number" id="sLin" min="1" max="30" step="1" value="${esc(s.linhas)}"></label>
+      <label class="c">Espessura <span>${selEsp('sEsp', s.espessura)}</span></label>
+      <label class="c">Raio dos cantos (mm) <input type="number" id="sRaio" min="0" step="0.5" value="${esc(s.raio)}"></label>
+    </div>
+    <div class="grupo"><h3>Furos na grade <span class="mais"><button type="button" id="sTodos">Todos</button><button type="button" id="sLimpa">Limpar</button></span></h3>
+      <div class="grade" style="grid-template-columns:repeat(${s.colunas},34px)">${cel}</div>
+      <p class="legenda">Vista de cima, coluna 1 à esquerda, linha 1 embaixo. Toque: vazio → ○ pino → + cruz.</p>
+    </div>
+    <div class="grupo"><h3>Parede com furos</h3>
+      <label class="c">Lado <select id="pLado">${opt('nenhum', 'Sem parede', pa.lado)}${opt('tras', 'Trás', pa.lado)}${opt('frente', 'Frente', pa.lado)}${opt('esq', 'Esquerda', pa.lado)}${opt('dir', 'Direita', pa.lado)}</select></label>
+      ${pa.lado && pa.lado !== 'nenhum' ? `
+      <label class="c">Altura (furos) <input type="number" id="pAlt" min="1" max="20" step="1" value="${esc(pa.altura)}"></label>
+      <label class="c">Espessura <span>${selEsp('pEsp', pa.espessura)}</span></label>
+      <label class="c">Furos <select id="pFuros">${opt('pino', 'Pino', pa.furos)}${opt('cruz', 'Cruz', pa.furos)}${opt('nenhum', 'Sem furos', pa.furos)}</select></label>` : ''}
+    </div>
+    <div class="grupo"><h3>Furos de parafuso <button type="button" class="btn" id="maisPar">+ Furo</button></h3>
+      ${(s.parafusos || []).length ? '<div class="cab"><span>x (mm)</span><span>y (mm)</span><span>Ø (mm)</span><span></span></div>' : '<p class="legenda">Para prender sensor ou placa: M2 = 2,2 mm, M3 = 3,2 mm.</p>'}
+      ${(s.parafusos || []).map((p, i) => `<div class="lin" data-par="${i}"><input type="number" step="0.1" data-k="x" value="${esc(p.x)}" aria-label="x do furo ${i + 1}"><input type="number" step="0.1" data-k="y" value="${esc(p.y)}" aria-label="y do furo ${i + 1}"><input type="number" step="0.1" min="0.5" data-k="d" value="${esc(p.d)}" aria-label="diâmetro do furo ${i + 1}"><button type="button" class="x" data-delpar="${i}" aria-label="Remover furo ${i + 1}">×</button></div>`).join('')}
+    </div>
+    <div class="grupo"><h3>Janelas <button type="button" class="btn" id="maisJan">+ Janela</button></h3>
+      ${(s.janelas || []).length ? '<div class="cab j"><span>x</span><span>y</span><span>larg.</span><span>alt.</span><span>raio</span><span></span></div>' : '<p class="legenda">Recortes retangulares em mm, a partir do canto inferior esquerdo.</p>'}
+      ${(s.janelas || []).map((j, i) => `<div class="lin j" data-jan="${i}">${['x', 'y', 'w', 'h', 'r'].map(k => `<input type="number" step="0.5" data-k="${k}" value="${esc(j[k] ?? 0)}" aria-label="${k} da janela ${i + 1}">`).join('')}<button type="button" class="x" data-deljan="${i}" aria-label="Remover janela ${i + 1}">×</button></div>`).join('')}
+    </div>`;
+}
+
+function travarVisual() {
+  $('bloqueio').hidden = S.visualOk;
+  const v = S.spec.tipo === 'viga';
+  $('formViga').hidden = !S.visualOk || !v; $('formSuporte').hidden = !S.visualOk || v;
+}
+function desenharForm() {
+  const v = S.spec.tipo === 'viga';
+  $('ehViga').setAttribute('aria-pressed', v); $('ehSuporte').setAttribute('aria-pressed', !v);
+  $('formViga').hidden = !v; $('formSuporte').hidden = v;
+  if (v) { $('formViga').innerHTML = ''; formViga(); } else { $('formSuporte').innerHTML = ''; formSuporte(); }
+  memo[S.spec.tipo] = S.spec;
+  travarVisual();
+}
+
+// eventos da viga
+$('formViga').addEventListener('change', e => {
+  const s = S.spec, t = e.target;
+  if (t.id === 'vEsp' || t.id === 'vEspMm') { s.espessura = lerEsp('vEsp'); if (t.id === 'vEsp') formViga(); }
+  else if (t.id === 'vLarg') s.largura = num(t.value, S.perfil.largura);
+  else if (t.dataset.k) {
+    const i = +t.closest('.seg').dataset.i, g = s.segmentos[i];
+    if (t.dataset.k === 'tipo') { g.tipo = t.value; if (g.tipo === 'curva' && !+g.angulo) g.angulo = 90; formViga(); }
+    else if (t.dataset.k === 'furos') { g.furos = Math.max(1, Math.min(60, Math.round(num(t.value, 1)))); limparFuros(); formViga(); }
+    else g.angulo = num(t.value, 0);
+  } else return;
+  mudouVisual();
+});
+$('formViga').addEventListener('input', e => {
+  const t = e.target;
+  if (t.dataset.k === 'angulo') { S.spec.segmentos[+t.closest('.seg').dataset.i].angulo = num(t.value, 0); mudouVisual(); }
+});
+$('formViga').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const s = S.spec;
+  if (b.id === 'maisReta') s.segmentos.push({ tipo: 'reta', furos: 3, angulo: 0 });
+  else if (b.id === 'maisCurva') s.segmentos.push({ tipo: 'curva', furos: 3, angulo: 90 });
+  else if (b.dataset.del != null) { if (s.segmentos.length <= 1) return toast('A viga precisa de pelo menos um trecho.'); s.segmentos.splice(+b.dataset.del, 1); limparFuros(); }
+  else if (b.dataset.f != null) {
+    const i = +b.dataset.f, n = totalFurosViga(s), atual = s.furos[i] ?? s.furos[i - n] ?? 'pino';
+    delete s.furos[i - n]; const nv = prox(atual);
+    if (nv === 'pino') delete s.furos[i]; else s.furos[i] = nv;
+  } else if (b.dataset.ang != null) { s.segmentos[+b.dataset.ang].angulo = +b.dataset.v; }
+  else return;
+  formViga(); mudouVisual();
+});
+function limparFuros() {
+  // mantém só índices que ainda existem (negativos valem sempre)
+  const n = totalFurosViga(S.spec);
+  for (const k of Object.keys(S.spec.furos)) if (+k >= n) delete S.spec.furos[k];
+}
+
+// eventos do suporte
+$('formSuporte').addEventListener('change', e => {
+  const s = S.spec, t = e.target;
+  const lim = (v, a, b) => Math.max(a, Math.min(b, Math.round(num(v, a))));
+  if (t.id === 'sCol') { s.colunas = lim(t.value, 1, 30); podar(); formSuporte(); }
+  else if (t.id === 'sLin') { s.linhas = lim(t.value, 1, 30); podar(); formSuporte(); }
+  else if (t.id === 'sEsp' || t.id === 'sEspMm') { s.espessura = lerEsp('sEsp'); if (t.id === 'sEsp') formSuporte(); }
+  else if (t.id === 'sRaio') s.raio = Math.max(0, num(t.value, 0));
+  else if (t.id === 'pLado') { s.parede = { altura: 1, espessura: 'meia', furos: 'pino', ...(s.parede || {}), lado: t.value }; formSuporte(); }
+  else if (t.id === 'pAlt') s.parede.altura = lim(t.value, 1, 20);
+  else if (t.id === 'pEsp' || t.id === 'pEspMm') { s.parede.espessura = lerEsp('pEsp'); if (t.id === 'pEsp') formSuporte(); }
+  else if (t.id === 'pFuros') s.parede.furos = t.value;
+  else if (t.closest('[data-par]')) s.parafusos[+t.closest('[data-par]').dataset.par][t.dataset.k] = num(t.value, 0);
+  else if (t.closest('[data-jan]')) s.janelas[+t.closest('[data-jan]').dataset.jan][t.dataset.k] = num(t.value, 0);
+  else return;
+  mudouVisual();
+});
+$('formSuporte').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const s = S.spec;
+  if (b.dataset.c) { const t = prox(s.furos[b.dataset.c] || 'nenhum'); if (t === 'nenhum') delete s.furos[b.dataset.c]; else s.furos[b.dataset.c] = t; }
+  else if (b.id === 'sTodos') { for (let l = 0; l < s.linhas; l++) for (let c = 0; c < s.colunas; c++) s.furos[`${c},${l}`] = 'pino'; }
+  else if (b.id === 'sLimpa') s.furos = {};
+  else if (b.id === 'maisPar') (s.parafusos ||= []).push({ x: s.colunas * 4, y: s.linhas * 4, d: 3.2 });
+  else if (b.id === 'maisJan') (s.janelas ||= []).push({ x: 4, y: 4, w: 16, h: 8, r: 1 });
+  else if (b.dataset.delpar != null) s.parafusos.splice(+b.dataset.delpar, 1);
+  else if (b.dataset.deljan != null) s.janelas.splice(+b.dataset.deljan, 1);
+  else return;
+  formSuporte(); mudouVisual();
+});
+function podar() { const s = S.spec; for (const k of Object.keys(s.furos)) { const [c, l] = k.split(',').map(Number); if (c >= s.colunas || l >= s.linhas) delete s.furos[k]; } }
+
+$('ehViga').onclick = () => { if (S.spec.tipo === 'viga') return; memo.suporte = S.spec; S.spec = memo.viga || clone(EXEMPLOS['Viga reta de 7 furos']); desenharForm(); primeira = true; mudouVisual(); };
+$('ehSuporte').onclick = () => { if (S.spec.tipo === 'suporte') return; memo.viga = S.spec; S.spec = memo.suporte || clone(EXEMPLOS['Suporte em L para sensor']); desenharForm(); primeira = true; mudouVisual(); };
+
+// ---------------- código ----------------
+const ta = $('codigo');
+ta.value = S.codigo;
+ta.addEventListener('keydown', e => {
+  if (e.key === 'Tab') { e.preventDefault(); const a = ta.selectionStart, b = ta.selectionEnd; ta.setRangeText('  ', a, b, 'end'); ta.dispatchEvent(new Event('input')); }
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); S.codigo = ta.value; calcular('codigo'); }
+});
+ta.addEventListener('input', () => { S.codigo = ta.value; agendar('codigo', 600); });
+$('bRodar').onclick = () => { S.codigo = ta.value; calcular('codigo'); };
+
+// ---------------- ajustes ----------------
+const CAMPOS = [['pino', 'Ø furo de pino'], ['rebaixoD', 'Ø rebaixo'], ['rebaixoP', 'Profundidade do rebaixo'], ['cruz', 'Furo em cruz (largura)'], ['braco', 'Braço da cruz'], ['chanfro', 'Chanfro da cruz'], ['cheia', 'Espessura cheia'], ['meia', 'Meia espessura'], ['largura', 'Largura da viga']];
+function formPerfil() {
+  $('formPerfil').innerHTML = CAMPOS.map(([k, l]) => `<label class="c">${l} (mm) <input type="number" step="0.05" min="0" id="pf_${k}" value="${esc(S.perfil[k])}"></label>`).join('');
+}
+$('formPerfil').addEventListener('change', e => {
+  const k = e.target.id.slice(3); S.perfil[k] = num(e.target.value, PERFIL_P1S[k]); S.perfil.nome = 'Personalizado';
+  if (S.spec.tipo === 'viga' && k === 'largura') delete S.spec.largura;
+  agendar(S.visualOk ? 'visual' : 'codigo');
+});
+$('bRestaurar').onclick = () => { S.perfil = { ...PERFIL_P1S }; formPerfil(); agendar(S.visualOk ? 'visual' : 'codigo'); toast('Valores da P1S restaurados.'); };
+
+// ---------------- abas e vista ----------------
+function abrirAba(id) {
+  S.aba = id;
+  document.querySelectorAll('.abas button').forEach(b => b.setAttribute('aria-selected', b.dataset.p === id));
+  document.querySelectorAll('.pag').forEach(p => p.classList.toggle('on', p.id === id));
+  guardar();
+}
+document.querySelectorAll('.abas button').forEach(b => b.onclick = () => abrirAba(b.dataset.p));
+const alterna = (b, f) => { const v = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', v); f(v); };
+$('vGrade').onclick = e => alterna(e.currentTarget, v => grade.visible = v);
+$('vMarca').onclick = e => alterna(e.currentTarget, v => marcas.visible = v);
+$('v3d').onclick = () => { modoTopo = false; $('v3d').setAttribute('aria-pressed', true); $('vTopo').setAttribute('aria-pressed', false); enquadrar(); };
+$('vTopo').onclick = () => { modoTopo = true; $('vTopo').setAttribute('aria-pressed', true); $('v3d').setAttribute('aria-pressed', false); enquadrar(); };
+
+$('exemplo').onchange = e => {
+  const k = e.target.value; e.target.value = ''; if (!k) return;
+  primeira = true;
+  if (EXEMPLOS[k]) { S.spec = clone(EXEMPLOS[k]); desenharForm(); mudouVisual(); }
+  else { S.codigo = EXEMPLO_CODIGO; ta.value = S.codigo; abrirAba('pCodigo'); calcular('codigo'); }
+};
+
+// ---------------- arquivos ----------------
+let dl = null;
+const dlPronto = (async () => { try { dl = await window.claude?.use?.('downloads'); } catch (e) { dl = null; } })();
+function nomeBase() {
+  const s = S.spec;
+  if (!S.visualOk) return 'grade8_peca';
+  if (s.tipo === 'viga') return `grade8_viga_${totalFurosViga(s)}f_${s.espessura === 'meia' ? 'meia' : 'cheia'}`;
+  return `grade8_suporte_${s.colunas}x${s.linhas}`;
+}
+async function salvar(nome, dados) {
+  if (dl) {
+    try { await dl.save({ filename: nome, data: dados }); toast('Arquivo salvo: ' + nome); }
+    catch (e) {
+      const c = e && e.code;
+      if (c === 'declined') toast('Download cancelado.');
+      else if (c === 'rate_limited') toast('Já há um download aberto. Tente de novo em instantes.');
+      else if (c === 'host_unavailable') toast('Este app não salva arquivos. Abra no navegador ou no computador.');
+      else toast('Não deu para salvar: ' + (e && e.message || c || e));
+    }
+    return;
+  }
+  // fora do Claude (arquivo local): download comum
+  try {
+    const u = URL.createObjectURL(new Blob([dados]));
+    const a = Object.assign(document.createElement('a'), { href: u, download: nome }); document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 4000);
+  } catch (e) { toast('Este navegador bloqueou o download.'); }
+}
+function precisaPeca() { if (!ultimo) { toast('Nenhuma peça calculada ainda.'); return false; } return true; }
+$('bStl').onclick = () => precisaPeca() && salvar(nomeBase() + '.stl', paraSTL(ultimo.vert, ultimo.tri, nomeBase()));
+$('b3mf').onclick = () => precisaPeca() && salvar(nomeBase() + '.3mf', para3MF(ultimo.vert, ultimo.tri, nomeBase()));
+$('bDat').onclick = () => {
+  if (!precisaPeca()) return;
+  const zm = S.spec.tipo === 'viga' && S.visualOk ? (ultimo.caixa.max[2] + ultimo.caixa.min[2]) / 2 : 0;
+  salvar(nomeBase() + '.dat', paraLDraw(ultimo.vert, ultimo.tri, nomeBase(), zm));
+  toast('No Studio, coloque o .dat na pasta de peças customizadas. A peça não terá pontos de encaixe automáticos.', 6000);
+};
+$('bSalvar').onclick = () => salvar(nomeBase() + '.json', JSON.stringify({ app: 'Grade8', versao: 1, spec: S.spec, codigo: S.codigo, perfil: S.perfil, visualOk: S.visualOk }, null, 2));
+$('bAbrir').onclick = () => $('arquivo').click();
+$('arquivo').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const d = JSON.parse(await f.text());
+    if (d.app !== 'Grade8') throw new Error('não é um projeto do Grade8');
+    carregarSalvo(d); ta.value = S.codigo; formPerfil(); desenharForm(); primeira = true;
+    calcular(S.visualOk ? 'visual' : 'codigo'); toast('Projeto aberto: ' + f.name);
+  } catch (err) { toast('Não consegui abrir: ' + err.message); }
+};
+
+// ---------------- início ----------------
+// recarregar versão nova sem perder o trabalho
+const hot = window.claude?.hot;
+const iniciar = d => { if (d && d.S) carregarSalvo(d.S); ta.value = S.codigo; formPerfil(); desenharForm(); abrirAba(S.aba); calcular(S.visualOk ? 'visual' : 'codigo'); };
+hot?.snapshot?.(() => ({ S }));
+if (hot?.ready) hot.ready(iniciar); else iniciar(hot?.data ?? {});
+tamanho();
+}
+</script>
+</body>
+</html>
