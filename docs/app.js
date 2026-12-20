@@ -1289,6 +1289,15 @@ class Editor {
     uniaoChave = "";
     caixaMundo = null;
     furoVigaEscolhido = 0;
+    // modos: "montagem" (robô feito de cópias das peças) e "peca" (edita uma peça da biblioteca sozinha)
+    modo = "montagem";
+    moldeEditando = 0;
+    edicao = null;
+    armado = 0; // peça da biblioteca esperando um ponto de conexão
+    selRenderer;
+    pontosRenderer;
+    inicioToque = null;
+    agarrou = false;
     translation = new Vector3(0, 0, 0);
     center;
     rotationX = 45;
@@ -1342,6 +1351,14 @@ class Editor {
         this.othersRenderer = new MeshRenderer();
         this.othersRenderer.color = new Vector3(0.70, 0.71, 0.73);
         this.camera.renderers.push(this.othersRenderer);
+        this.pontosRenderer = new MeshRenderer();
+        this.pontosRenderer.color = new Vector3(0.1, 0.75, 0.45);
+        this.pontosRenderer.setMesh(new Mesh([]));
+        this.camera.renderers.push(this.pontosRenderer);
+        this.selRenderer = new MeshRenderer();
+        this.selRenderer.color = new Vector3(1.0, 0.55, 0.1);
+        this.selRenderer.setMesh(new Mesh([]));
+        this.camera.renderers.push(this.selRenderer);
         this.wireframeRenderer = new WireframeRenderer();
         this.wireframeRenderer.enabled = false;
         this.camera.renderers.push(this.wireframeRenderer);
@@ -1384,6 +1401,7 @@ class Editor {
         this.getNameTextbox().addEventListener("keyup", (event) => this.onPartNameChange(event));
         this.iniciarPainelPartes();
         this.atualizarPaineis();
+        new Assistente(this);
     }
     onNodeEditorClick(event) {
         this.atualizarCursor();
@@ -1404,24 +1422,26 @@ class Editor {
         if (!r)
             return;
         let arquivo = nomeDeArquivo(this.getName()) + ".part";
-        salvarArquivo(arquivo, StudioPartExporter.conteudoDoProjeto(this.projeto, trianglesDaUniao(r, this.measurements.technicUnit), this.getName(), arquivo));
+        salvarArquivo(arquivo, StudioPartExporter.conteudoDoProjeto(this.vista(), trianglesDaUniao(r, this.measurements.technicUnit), this.getName(), arquivo));
     }
     // Une todas as partes e recorta os furos (no motor JSCAD). Guarda o resultado até a próxima mudança.
     async pecaUnida() {
-        const chave = this.projeto.codigo() + "|" + JSON.stringify(perfilDoEditor(this.measurements)) + "|" + this.measurements.edgeMargin;
+        const v = this.vista();
+        const chave = this.modo + v.codigo() + "|" + JSON.stringify(perfilDoEditor(this.measurements)) + "|" + this.measurements.edgeMargin;
         if (this.uniao && this.uniaoChave == chave)
             return this.uniao;
-        if (!this.projeto.partes.some(p => p.tipo == "viga" || p.part.blocks.any())) {
+        if (!v.partes.some(p => p.tipo == "viga" || p.part.blocks.any())) {
             avisar("A peça está vazia.");
             return null;
         }
         this.status("Unindo as partes e recortando os furos…");
-        const { pedido, transferir } = pedidoDeUniao(this.projeto, this.measurements);
+        const { pedido, transferir } = pedidoDeUniao(v, this.measurements);
         try {
             const r = await this.motor.chamar(pedido, transferir);
             this.uniao = r;
             this.uniaoChave = chave;
-            this.status("Peça unida: " + Math.round(r.volume) + " mm³ (" + (r.volume * 1.24 / 1000).toFixed(1) + " g em PLA maciço), calculada em " + (r.ms / 1000).toFixed(1) + " s.");
+            this.status("Peça unida: " + Math.round(r.volume) + " mm³ (" + (r.volume * 1.24 / 1000).toFixed(1) + " g em PLA maciço), calculada em " + (r.ms / 1000).toFixed(1) + " s." +
+                (r.abertas ? " Atenção: a malha ficou com " + r.abertas + " aresta(s) solta(s); o Bambu Studio costuma consertar sozinho ao importar." : ""));
             return r;
         }
         catch (e) {
@@ -1438,7 +1458,7 @@ class Editor {
     static projetoSimples(codigo, nome) {
         const pr = new Projeto();
         pr.nome = nome;
-        const p = pr.novaBlocos("Parte 1", codigo);
+        const p = pr.novaBlocos(nome || "Peça 1", codigo);
         pr.ativa = p.id;
         return pr;
     }
@@ -1494,6 +1514,9 @@ class Editor {
     }
     trocarProjeto(pr) {
         this.projeto = pr;
+        this.modo = "montagem";
+        this.edicao = null;
+        this.armado = 0;
         this.alvo = null;
         this.vendoFinal = false;
         this.setName(pr.nome);
@@ -1543,10 +1566,8 @@ class Editor {
         }
     }
     clear() {
-        if (this.projeto.ativaParte().tipo != "blocos") {
-            avisar("Para tirar uma viga, apague a parte.");
+        if (!this.podeEditarBlocos())
             return;
-        }
         this.part.blocks.clear();
         this.updateMesh();
     }
@@ -1569,7 +1590,7 @@ class Editor {
         avisar("Copie o código selecionado no campo.");
     }
     remove() {
-        if (this.projeto.ativaParte().tipo != "blocos")
+        if (!this.podeEditarBlocos())
             return;
         this.part.clearBlock(this.handles.getSelectedBlock(), this.editorState.orientation);
         if (this.editorState.fullSize) {
@@ -1605,7 +1626,7 @@ class Editor {
         this.updateMesh();
     }
     updateBlock() {
-        if (this.projeto.ativaParte().tipo != "blocos")
+        if (!this.podeEditarBlocos())
             return;
         this.part.placeBlockForced(this.handles.getSelectedBlock(), new Block(this.editorState.orientation, this.editorState.type, this.editorState.rounded));
         if (this.editorState.fullSize) {
@@ -1614,15 +1635,15 @@ class Editor {
         this.updateMesh();
     }
     updateMesh(center = false) {
-        const pr = this.projeto, ativa = pr.ativaParte();
-        const M = pr.mundo(ativa);
+        const pr = this.vista(), ativa = pr.ativaParte();
+        const M = ativa ? pr.mundo(ativa) : Tr.id();
         this.vendoFinal = false;
-        let local;
-        if (ativa.tipo == "blocos") {
+        let local = new Mesh([]);
+        if (ativa && ativa.tipo == "blocos") {
             local = new PartMeshGenerator(ativa.part, this.measurements).getMesh();
             ativa.malhaLocal = local;
         }
-        else {
+        else if (ativa) {
             local = this.malhaDe(ativa);
         }
         this.guardar();
@@ -1652,6 +1673,7 @@ class Editor {
         this.handles.setFrame(M4);
         this.atualizarCursor();
         this.atualizarBotaoFinal();
+        this.atualizarMarcadores();
         const newCenter = (center && this.caixaMundo ? this.caixaMundo[0].plus(this.caixaMundo[1]).times(0.5) : this.centroDaAtiva()).times(-1);
         if (center) {
             this.ajustarZoom();
@@ -1690,6 +1712,10 @@ class Editor {
     distanciaPinca = 0;
     centroPinca = [0, 0];
     onPointerDown(event) {
+        if (event.isPrimary) {
+            this.inicioToque = [event.clientX, event.clientY];
+            this.agarrou = false;
+        }
         if (event.pointerType == "mouse") {
             this.onMouseDown(event);
             return;
@@ -1701,8 +1727,9 @@ class Editor {
         catch (e) { }
         this.toques.set(event.pointerId, [event.clientX, event.clientY]);
         if (this.toques.size == 1) {
-            if (this.handles.onMouseDown(event)) {
+            if (this.handles.visible && this.handles.onMouseDown(event)) {
                 this.mouseMode = MouseMode.Manipulate;
+                this.agarrou = true;
             }
             else {
                 this.mouseMode = MouseMode.Rotate;
@@ -1710,6 +1737,7 @@ class Editor {
             this.previousMousePostion = [event.clientX, event.clientY];
         }
         else if (this.toques.size == 2) {
+            this.agarrou = true;
             this.handles.onMouseUp();
             this.mouseMode = MouseMode.Translate;
             let [a, b] = Array.from(this.toques.values());
@@ -1719,6 +1747,14 @@ class Editor {
         event.preventDefault();
     }
     onPointerUp(event) {
+        const ehClique = event.isPrimary && this.inicioToque && !this.agarrou && this.mouseMode != MouseMode.Manipulate
+            && Math.hypot(event.clientX - this.inicioToque[0], event.clientY - this.inicioToque[1]) < 7
+            && (event.pointerType != "mouse" || (event.button == 0 && !event.shiftKey && !event.ctrlKey));
+        if (event.pointerType != "mouse" && this.toques.size > 1)
+            this.agarrou = true;
+        this.inicioToque = null;
+        if (ehClique)
+            setTimeout(() => this.clicar(event), 0);
         if (event.pointerType == "mouse") {
             this.onMouseUp(event);
             return;
@@ -1772,8 +1808,13 @@ class Editor {
         this.canvas.focus();
         const { ctrlKey, shiftKey } = event;
         if (event.button === 0 && !ctrlKey && !shiftKey) {
-            if (this.handles.onMouseDown(event)) {
+            if (this.handles.visible && this.handles.onMouseDown(event)) {
                 this.mouseMode = MouseMode.Manipulate;
+                this.agarrou = true;
+            }
+            else {
+                // Grade8: arrastar com o botão esquerdo também gira a vista
+                this.mouseMode = MouseMode.Rotate;
             }
         }
         else if (event.button === 1 || shiftKey) {
@@ -1835,7 +1876,7 @@ class Editor {
             'Backspace': () => this.remove(),
             'Delete': () => this.remove(),
         };
-        if (event.key in keyActions && document.activeElement == this.canvas && this.projeto.ativaParte().tipo == "blocos") {
+        if (event.key in keyActions && document.activeElement == this.canvas && this.podeEditarBlocos()) {
             keyActions[event.key]();
         }
     }
@@ -1881,17 +1922,30 @@ class Editor {
         if (this.projeto)
             this.projeto.nome = name;
     }
-    // ===================== Grade8: partes =====================
+    // ===================== Grade8: biblioteca e montagem =====================
+    // O que está na tela: o robô (montagem) ou uma peça sozinha (edição).
+    vista() {
+        return this.modo == "peca" && this.edicao ? this.edicao : this.projeto;
+    }
+    podeEditarBlocos() {
+        if (this.modo != "peca")
+            return false;
+        const a = this.vista().ativaParte();
+        return !!a && a.tipo == "blocos";
+    }
     sincronizarParte() {
-        const a = this.projeto.ativaParte();
-        this.projeto.ativa = a.id;
-        this.part = a.tipo == "blocos" ? a.part : new Part();
+        const a = this.vista().ativaParte();
+        if (a)
+            this.vista().ativa = a.id;
+        this.part = a && a.tipo == "blocos" ? a.part : new Part();
     }
     limparCaches() {
-        for (const p of this.projeto.partes) {
-            p.malhaLocal = null;
-            p.malhaViga = null;
-        }
+        for (const pr of [this.projeto, this.edicao])
+            if (pr)
+                for (const p of pr.partes) {
+                    p.malhaLocal = null;
+                    p.malhaViga = null;
+                }
     }
     malhaDe(p) {
         if (p.tipo == "blocos") {
@@ -1918,7 +1972,7 @@ class Editor {
                 p.malhaViga = null;
                 this.pedirViga(p);
             }
-            if (this.projeto.partes.indexOf(p) >= 0)
+            if (this.vista().partes.indexOf(p) >= 0)
                 this.updateMesh();
         }, (e) => {
             p.pedindoViga = false;
@@ -1937,7 +1991,10 @@ class Editor {
         return [v3(a), v3(b)];
     }
     centroDaAtiva() {
-        const a = this.projeto.ativaParte(), M = this.projeto.mundo(a);
+        const pr = this.vista(), a = pr.ativaParte();
+        if (!a)
+            return this.caixaMundo ? this.caixaMundo[0].plus(this.caixaMundo[1]).times(0.5) : Vector3.zero();
+        const M = pr.mundo(a);
         if (a.tipo == "blocos") {
             if (!a.part.blocks.any())
                 return M.aplicar(Vector3.zero());
@@ -1947,143 +2004,246 @@ class Editor {
         return M.aplicar(f[Math.floor(f.length / 2)].p);
     }
     atualizarCursor() {
-        const a = this.projeto.ativaParte();
         const aberto = document.getElementById("blockeditor").open;
-        this.handles.visible = a.tipo == "blocos" && aberto && !this.vendoFinal;
+        this.handles.visible = this.podeEditarBlocos() && aberto && !this.vendoFinal;
     }
-    furoAtual() {
-        const a = this.projeto.ativaParte();
-        if (a.tipo == "blocos") {
-            // o eixo vem do bloco que já está sob o cursor (se houver), senão da direção escolhida
-            const sel = this.handles.getSelectedBlock();
-            const b = a.part.blocks.getOrNull(sel);
-            const f = furoDoCursor(sel, this.editorState.fullSize, b ? b.orientation : this.editorState.orientation);
-            f.nome = "furo do cursor";
-            return f;
+    // ---------- marcadores dos pontos de conexão ----------
+    atualizarMarcadores() {
+        const pr = this.vista(), m = this.measurements;
+        const ringsDe = (lista, rin, rout) => {
+            const tris = [];
+            for (const { parte, ponto } of lista) {
+                const W = pr.mundo(parte).vezes(quadroDoFuro(ponto));
+                for (const t of transformarMalha(malhaMarcador(ponto.h, rin, rout), W))
+                    tris.push(t);
+            }
+            return new Mesh(tris);
+        };
+        // todos os pontos, enquanto uma peça espera onde entrar
+        if (this.modo == "montagem" && this.armado && !this.vendoFinal) {
+            const todos = [];
+            for (const p of pr.partes)
+                for (const f of pontosDaParte(p, m))
+                    todos.push({ parte: p, ponto: f });
+            this.pontosRenderer.setMesh(ringsDe(todos, 0.3, 0.42));
         }
-        const lista = furosDaViga(a);
-        return lista[Math.min(this.furoVigaEscolhido, lista.length - 1)];
+        else {
+            this.pontosRenderer.setMesh(new Mesh([]));
+        }
+        // o ponto onde a peça selecionada está presa
+        const a = pr.ativaParte();
+        if (this.modo == "montagem" && a && a.encaixe && !this.vendoFinal) {
+            const alvo = pr.parte(a.encaixe.alvo);
+            if (alvo) {
+                const f = { p: v3(a.encaixe.pA), e: v3(a.encaixe.eA), r: v3(a.encaixe.rA), nome: "", h: 0.5, tipo: "pino" };
+                this.selRenderer.setMesh(ringsDe([{ parte: alvo, ponto: f }], 0.44, 0.56));
+                return;
+            }
+        }
+        this.selRenderer.setMesh(new Mesh([]));
     }
-    selecionarParte(id) {
-        if (this.projeto.ativa == id)
+    // ---------- clique / toque ----------
+    clicar(event) {
+        const raio = this.camera.getScreenToWorldRay(event);
+        const pr = this.vista();
+        const ac = escolher(raio, pr, (p) => this.malhaDe(p), this.measurements);
+        if (this.vendoFinal)
             return;
+        if (this.modo == "peca") {
+            if (!ac || ac.parte.tipo != "blocos")
+                return;
+            let alvo = null;
+            if (ac.ponto && ac.ponto.bloco)
+                alvo = { bloco: ac.ponto.bloco, o: ac.ponto.o };
+            else if (ac.local)
+                alvo = blocoNoPonto(ac.parte.part, ac.local, raioLocal(raio, pr.mundo(ac.parte)).direction.times(-1));
+            if (alvo)
+                this.levarCursor(alvo.bloco, alvo.o);
+            return;
+        }
+        // montagem
+        if (this.armado) {
+            if (ac && ac.ponto) {
+                this.adicionarEm(ac.parte, ac.ponto);
+                return;
+            }
+            avisar("Toque num furo ou pino do robô (os anéis verdes).");
+            return;
+        }
+        if (ac)
+            this.selecionarCopia(ac.parte.id);
+        else
+            this.selecionarCopia(0);
+    }
+    levarCursor(bloco, o) {
+        this.editorState.orientation = o;
+        const r = document.getElementById(["x", "y", "z"][o]);
+        if (r)
+            r.checked = true;
+        this.handles.setMode(this.editorState.fullSize, o, false);
+        this.handles.setSelectedBlock(bloco);
+        this.camera.render();
+    }
+    // ---------- montagem ----------
+    selecionarCopia(id) {
         this.projeto.ativa = id;
-        this.sincronizarParte();
-        this.furoVigaEscolhido = 0;
-        const a = this.projeto.ativaParte();
-        if (a.tipo == "blocos" && a.part.blocks.any()) {
-            const primeiro = a.part.blocks.keys().next().value;
-            const b = a.part.blocks.get(primeiro);
-            this.editorState.orientation = b.orientation;
-            document.getElementById(["x", "y", "z"][b.orientation]).checked = true;
-            this.handles.setMode(this.editorState.fullSize, b.orientation, false);
-            this.handles.setSelectedBlock(primeiro);
-        }
         this.updateMesh();
         this.atualizarPaineis();
     }
-    posicaoLivre() {
-        const c = this.caixaMundo;
-        const x = c ? Math.ceil(c[1].x * 2) / 2 + 1.5 : 0;
-        return new Tr(undefined, [x, 0, 0]);
-    }
-    novaParteBlocos() {
-        const n = this.projeto.partes.length + 1;
-        const p = this.projeto.novaBlocos("Parte " + n, "0y17y11ey11y1dy12dy1"); // Beam 3
-        p.livre = this.posicaoLivre();
-        this.handles.setSelectedBlock(Vector3.zero());
-        this.selecionarParte(p.id);
-        avisar("Parte nova criada ao lado. Edite os blocos dela ou encaixe num furo.");
-    }
-    novaParteViga() {
-        const n = this.projeto.partes.length + 1;
-        const p = this.projeto.novaViga("Viga curva " + n, {
-            tipo: "viga", espessura: "cheia", padrao: "pino", furos: {},
-            segmentos: [{ tipo: "reta", furos: 2, angulo: 0 }, { tipo: "curva", furos: 3, angulo: 90 }, { tipo: "reta", furos: 2, angulo: 0 }]
-        });
-        p.livre = this.posicaoLivre();
-        this.selecionarParte(p.id);
-    }
-    duplicarParte() {
-        const a = this.projeto.ativaParte();
-        const n = this.projeto.partes.length + 1;
-        const p = a.tipo == "blocos" ? this.projeto.novaBlocos(a.nome + " (cópia)", a.part.toString())
-            : this.projeto.novaViga(a.nome + " (cópia)", JSON.parse(JSON.stringify(a.viga)));
-        const M = this.projeto.mundo(a);
-        p.livre = new Tr(M.R.slice(), [M.t[0], M.t[1], M.t[2] + 1.5]);
-        this.selecionarParte(p.id);
-    }
-    apagarParte() {
-        if (this.projeto.partes.length <= 1) {
-            avisar("A peça precisa de pelo menos uma parte.");
+    armar(moldeId) {
+        const m = this.projeto.molde(moldeId);
+        if (!m)
             return;
-        }
-        const a = this.projeto.ativaParte();
-        for (const q of this.projeto.partes)
-            if (q.encaixe && q.encaixe.alvo == a.id)
-                this.projeto.soltar(q);
-        if (this.alvo && this.alvo.parte == a.id)
-            this.alvo = null;
-        this.projeto.partes.splice(this.projeto.partes.indexOf(a), 1);
-        this.projeto.ativa = this.projeto.partes[0].id;
-        this.sincronizarParte();
-        this.updateMesh();
-        this.atualizarPaineis();
-    }
-    // ---------- encaixe ----------
-    marcarAlvo() {
-        const a = this.projeto.ativaParte();
-        this.alvo = { parte: a.id, furo: this.furoAtual() };
-        avisar("Furo marcado em \"" + a.nome + "\". Agora ative a outra parte e escolha o furo dela.");
-        this.atualizarPaineis();
-    }
-    encaixar() {
-        const a = this.projeto.ativaParte();
-        if (!this.alvo)
-            return;
-        if (this.alvo.parte == a.id) {
-            avisar("O furo alvo é desta mesma parte. Ative a outra parte.");
-            return;
-        }
-        const alvoParte = this.projeto.parte(this.alvo.parte);
-        if (!alvoParte) {
-            this.alvo = null;
+        if (!this.projeto.partes.length) {
+            // primeira peça do robô: vira a base, solta na origem
+            const p = this.projeto.instanciar(m);
+            p.livre = Tr.id();
+            this.projeto.ativa = p.id;
+            this.armado = 0;
+            this.updateMesh(true);
             this.atualizarPaineis();
+            avisar("\"" + m.nome + "\" é a base do robô. Agora adicione outras peças nos furos dela.");
             return;
         }
-        if (this.projeto.dependentes(a).indexOf(alvoParte) >= 0) {
-            avisar("Não dá: aquela parte já está presa nesta.");
+        this.armado = this.armado == moldeId ? 0 : moldeId;
+        this.projeto.ativa = 0;
+        this.updateMesh();
+        this.atualizarPaineis();
+    }
+    adicionarEm(alvo, ponto) {
+        const m = this.projeto.molde(this.armado);
+        if (!m)
+            return;
+        const p = this.projeto.instanciar(m);
+        const meus = pontosDaParte(p, this.measurements);
+        if (!meus.length) {
+            this.projeto.partes.splice(this.projeto.partes.indexOf(p), 1);
+            avisar("Essa peça não tem nenhum furo ou pino para encaixar. Edite a peça e ponha um.");
             return;
         }
-        const fA = this.alvo.furo, fB = this.furoAtual();
-        a.encaixe = { alvo: alvoParte.id, pA: arr(fA.p), eA: arr(fA.e), rA: arr(fA.r), pB: arr(fB.p), eB: arr(fB.e), rB: arr(fB.r), ang: 0, virar: false, desl: 0 };
+        const f = meus[0];
+        p.encaixe = { alvo: alvo.id, pA: arr(ponto.p), eA: arr(ponto.e), rA: arr(ponto.r), pB: arr(f.p), eB: arr(f.e), rB: arr(f.r), ang: 0, virar: false, desl: 0 };
+        p.encaixe.iB = 0;
+        this.armado = 0;
+        this.projeto.ativa = p.id;
+        this.updateMesh(true);
+        this.atualizarPaineis();
+    }
+    trocarPontoProprio(passo) {
+        const p = this.projeto.ativaParte();
+        if (!p || !p.encaixe)
+            return;
+        const meus = pontosDaParte(p, this.measurements);
+        if (meus.length < 2) {
+            avisar("Essa peça só tem um ponto de conexão.");
+            return;
+        }
+        const E = p.encaixe;
+        const i = (((E.iB || 0) + passo) % meus.length + meus.length) % meus.length;
+        const f = meus[i];
+        E.iB = i;
+        E.pB = arr(f.p);
+        E.eB = arr(f.e);
+        E.rB = arr(f.r);
         this.updateMesh();
         this.atualizarPaineis();
     }
     mudarEncaixe(f) {
         const a = this.projeto.ativaParte();
-        if (!a.encaixe)
+        if (!a || !a.encaixe)
             return;
         f(a.encaixe);
         this.updateMesh();
         this.atualizarPaineis();
     }
-    moverLivre(d) {
+    removerCopia() {
         const a = this.projeto.ativaParte();
-        if (a.encaixe)
+        if (!a)
             return;
-        a.livre = new Tr(a.livre.R, [a.livre.t[0] + d.x, a.livre.t[1] + d.y, a.livre.t[2] + d.z]);
+        const presas = this.projeto.partes.filter(q => q.encaixe && q.encaixe.alvo == a.id);
+        if (presas.length && !confirm("Há " + presas.length + " peça(s) presa(s) nesta. Remover todas juntas?"))
+            return;
+        const fora = [a].concat(this.projeto.dependentes(a));
+        this.projeto.partes = this.projeto.partes.filter(q => fora.indexOf(q) < 0);
+        this.projeto.ativa = 0;
         this.updateMesh();
+        this.atualizarPaineis();
     }
-    girarLivre(eixo) {
-        const a = this.projeto.ativaParte();
-        if (a.encaixe)
+    // ---------- biblioteca / edição de peça ----------
+    novaPeca(tipo) {
+        const n = this.projeto.moldes.length + 1;
+        const m = tipo == "blocos"
+            ? this.projeto.novoMolde("Peça " + n, "blocos", "0y17y11ey11y1dy12dy1")
+            : this.projeto.novoMolde("Viga curva " + n, "viga", {
+                tipo: "viga", espessura: "cheia", padrao: "pino", furos: {},
+                segmentos: [{ tipo: "reta", furos: 2, angulo: 0 }, { tipo: "curva", furos: 3, angulo: 90 }, { tipo: "reta", furos: 2, angulo: 0 }]
+            });
+        this.editarPeca(m.id);
+    }
+    editarPeca(moldeId) {
+        const m = this.projeto.molde(moldeId);
+        if (!m)
             return;
-        const c = this.centroDaAtiva();
-        const R = Tr.rotacao(eixo, 90);
-        const ida = new Tr(undefined, [c.x, c.y, c.z]), volta = new Tr(undefined, [-c.x, -c.y, -c.z]);
-        a.livre = ida.vezes(R).vezes(volta).vezes(a.livre).limpo();
-        this.updateMesh();
+        this.modo = "peca";
+        this.armado = 0;
+        this.moldeEditando = m.id;
+        const ed = new Projeto();
+        ed.nome = this.projeto.nome;
+        ed.moldes = [m];
+        const p = ed.instanciar(m);
+        p.nome = m.nome;
+        ed.ativa = p.id;
+        this.edicao = ed;
+        this.sincronizarParte();
+        if (m.tipo == "blocos" && m.part.blocks.any()) {
+            const primeiro = m.part.blocks.keys().next().value;
+            this.levarCursor(primeiro, m.part.blocks.get(primeiro).orientation);
+        }
+        this.updateMesh(true);
+        this.atualizarPaineis();
+    }
+    voltarMontagem() {
+        if (this.modo != "peca")
+            return;
+        const m = this.projeto.molde(this.moldeEditando);
+        this.modo = "montagem";
+        this.edicao = null;
+        // as cópias desta peça no robô precisam ser redesenhadas
+        if (m)
+            for (const p of this.projeto.copiasDe(m)) {
+                p.malhaLocal = null;
+                p.malhaViga = null;
+                p.versao++;
+            }
+        this.sincronizarParte();
+        this.updateMesh(true);
+        this.atualizarPaineis();
+    }
+    duplicarPeca() {
+        const m = this.projeto.molde(this.moldeEditando);
+        if (!m)
+            return;
+        const c = this.projeto.novoMolde(m.nome + " (cópia)", m.tipo, m.tipo == "blocos" ? m.part.toString() : JSON.parse(JSON.stringify(m.viga)));
+        this.editarPeca(c.id);
+    }
+    apagarPeca() {
+        const m = this.projeto.molde(this.moldeEditando);
+        if (!m)
+            return;
+        if (this.projeto.moldes.length <= 1) {
+            avisar("A biblioteca precisa de pelo menos uma peça.");
+            return;
+        }
+        const copias = this.projeto.copiasDe(m);
+        if (copias.length && !confirm("\"" + m.nome + "\" está " + copias.length + " vez(es) no robô. Apagar a peça e tirar essas cópias (e o que estiver preso nelas)?"))
+            return;
+        let fora = [];
+        for (const c of copias)
+            fora = fora.concat([c], this.projeto.dependentes(c));
+        this.projeto.partes = this.projeto.partes.filter(q => fora.indexOf(q) < 0);
+        this.projeto.moldes.splice(this.projeto.moldes.indexOf(m), 1);
+        this.modo = "peca";
+        this.voltarMontagem();
     }
     // ---------- vista final ----------
     atualizarBotaoFinal() {
@@ -2099,8 +2259,7 @@ class Editor {
         const r = await this.pecaUnida();
         if (!r)
             return;
-        const tris = trianglesDaUniao(r, this.measurements.technicUnit);
-        const malha = new Mesh(tris);
+        const malha = new Mesh(trianglesDaUniao(r, this.measurements.technicUnit));
         this.partRenderer.setMesh(new Mesh([]));
         this.othersRenderer.transform = Matrix4.getIdentity();
         this.othersRenderer.setMesh(malha);
@@ -2112,121 +2271,207 @@ class Editor {
         this.vendoFinal = true;
         this.atualizarCursor();
         this.atualizarBotaoFinal();
+        this.atualizarMarcadores();
         this.camera.render();
     }
     // ---------- painéis ----------
     iniciarPainelPartes() {
-        const liga = (id, f) => document.getElementById(id).addEventListener("click", (e) => { e.preventDefault(); f(); });
-        liga("nova-blocos", () => this.novaParteBlocos());
-        liga("nova-viga", () => this.novaParteViga());
-        liga("duplicar-parte", () => this.duplicarParte());
-        liga("apagar-parte", () => this.apagarParte());
+        const liga = (id, f) => { const b = document.getElementById(id); if (b)
+            b.addEventListener("click", (e) => { e.preventDefault(); f(); }); };
         liga("ver-final", () => this.alternarVistaFinal());
+        liga("aba-montagem", () => this.voltarMontagem());
+        liga("aba-peca", () => {
+            if (this.modo == "peca")
+                return;
+            const a = this.projeto.ativaParte();
+            this.editarPeca(a ? a.molde : (this.moldeEditando && this.projeto.molde(this.moldeEditando) ? this.moldeEditando : this.projeto.moldes[0].id));
+        });
+        liga("nova-blocos", () => this.novaPeca("blocos"));
+        liga("nova-viga", () => this.novaPeca("viga"));
+        liga("duplicar-peca", () => this.duplicarPeca());
+        liga("apagar-peca", () => this.apagarPeca());
+        liga("voltar-montagem", () => this.voltarMontagem());
         liga("novo-projeto", () => {
             if (!confirm("Começar um projeto novo? O atual só fica salvo se você copiou o código dele."))
                 return;
             this.trocarProjeto(Editor.projetoSimples(catalog.items.filter(i => i.name == "Beam 7")[0].string, ""));
         });
-        const nome = document.getElementById("nome-parte");
+        const nome = document.getElementById("nome-molde");
         nome.addEventListener("input", () => {
-            this.projeto.ativaParte().nome = nome.value;
-            this.desenharLista();
+            const m = this.projeto.molde(this.moldeEditando);
+            if (!m)
+                return;
+            m.nome = nome.value;
             this.guardar();
+        });
+        // barra sobre o desenho
+        const barra = document.getElementById("barra");
+        barra.addEventListener("click", (e) => {
+            const b = e.target.closest("button");
+            if (!b)
+                return;
+            const acao = b.dataset.acao;
+            if (acao == "cancelar") {
+                this.armado = 0;
+                this.updateMesh();
+                this.atualizarPaineis();
+            }
+            else if (acao == "ang")
+                this.mudarEncaixe(E => { E.ang = +b.dataset.v; });
+            else if (acao == "virar")
+                this.mudarEncaixe(E => { E.virar = !E.virar; });
+            else if (acao == "subir")
+                this.mudarEncaixe(E => { E.desl += 2; });
+            else if (acao == "descer")
+                this.mudarEncaixe(E => { E.desl -= 2; });
+            else if (acao == "ponto")
+                this.trocarPontoProprio(+b.dataset.v);
+            else if (acao == "remover")
+                this.removerCopia();
+            else if (acao == "editar") {
+                const a = this.projeto.ativaParte();
+                if (a)
+                    this.editarPeca(a.molde);
+            }
+            else if (acao == "fechar")
+                this.selecionarCopia(0);
+        });
+        barra.addEventListener("change", (e) => {
+            const i = e.target;
+            if (i.id == "ang-livre") {
+                const v = parseFloat(i.value.replace(",", "."));
+                if (isFinite(v))
+                    this.mudarEncaixe(E => { E.ang = v; });
+            }
         });
     }
     atualizarPaineis() {
-        this.desenharLista();
-        const a = this.projeto.ativaParte();
-        document.getElementById("nome-parte").value = a.nome;
-        document.getElementById("blockeditor").hidden = a.tipo != "blocos";
-        document.getElementById("catalog").hidden = a.tipo != "blocos";
-        document.getElementById("painel-viga").hidden = a.tipo != "viga";
-        if (a.tipo == "viga")
-            this.desenharPainelViga();
-        this.desenharEncaixe();
+        const peca = this.modo == "peca";
+        document.getElementById("aba-montagem").classList.toggle("on", !peca);
+        document.getElementById("aba-peca").classList.toggle("on", peca);
+        document.getElementById("painel-montagem").hidden = peca;
+        document.getElementById("painel-peca").hidden = !peca;
+        const a = this.vista().ativaParte();
+        document.getElementById("blockeditor").hidden = !peca || !a || a.tipo != "blocos";
+        document.getElementById("catalog").hidden = !peca || !a || a.tipo != "blocos";
+        document.getElementById("painel-viga").hidden = !peca || !a || a.tipo != "viga";
+        if (peca) {
+            const m = this.projeto.molde(this.moldeEditando);
+            document.getElementById("nome-molde").value = m ? m.nome : "";
+            const copias = m ? this.projeto.copiasDe(m).length : 0;
+            document.getElementById("info-molde").textContent = copias ? "Esta peça está " + copias + " vez(es) no robô; as mudanças valem para todas." : "Esta peça ainda não está no robô.";
+            if (a && a.tipo == "viga")
+                this.desenharPainelViga();
+        }
+        else {
+            this.desenharBiblioteca();
+            this.desenharRobo();
+        }
+        this.desenharBarra();
         this.atualizarCursor();
     }
-    desenharLista() {
-        const el = document.getElementById("lista-partes");
+    desenharBiblioteca() {
+        const el = document.getElementById("lista-moldes");
         el.innerHTML = "";
-        const esc = (t) => t.replace(/[&<>"]/g, c => "&#" + c.charCodeAt(0) + ";");
+        for (const m of this.projeto.moldes) {
+            const card = document.createElement("div");
+            card.className = "molde" + (this.armado == m.id ? " armado" : "");
+            const pontos = pontosDaParte(Object.assign(new Parte(), { tipo: m.tipo, part: m.part, viga: m.viga }), this.measurements).length;
+            const copias = this.projeto.copiasDe(m).length;
+            const t = document.createElement("div");
+            t.className = "molde-txt";
+            const b = document.createElement("b");
+            b.textContent = m.nome || "Peça";
+            const sp = document.createElement("span");
+            sp.textContent = (m.tipo == "viga" ? "viga curva" : "blocos") + " · " + pontos + " ponto(s)" + (copias ? " · " + copias + " no robô" : "");
+            t.appendChild(b);
+            t.appendChild(sp);
+            const add = document.createElement("button");
+            add.className = this.armado == m.id ? "principal" : "";
+            add.textContent = !this.projeto.partes.length ? "Usar como base" : (this.armado == m.id ? "Escolha o furo…" : "Adicionar");
+            add.addEventListener("click", () => this.armar(m.id));
+            const ed = document.createElement("button");
+            ed.textContent = "Editar";
+            ed.addEventListener("click", () => this.editarPeca(m.id));
+            card.appendChild(t);
+            card.appendChild(add);
+            card.appendChild(ed);
+            el.appendChild(card);
+        }
+    }
+    desenharRobo() {
+        const el = document.getElementById("lista-robo");
+        el.innerHTML = "";
+        if (!this.projeto.partes.length) {
+            const p = document.createElement("p");
+            p.className = "passo";
+            p.textContent = "O robô está vazio. Escolha uma peça da biblioteca e toque em \"Usar como base\".";
+            el.appendChild(p);
+            return;
+        }
         for (const p of this.projeto.partes) {
             const b = document.createElement("button");
             b.type = "button";
             b.className = "item-parte" + (p.id == this.projeto.ativa ? " ativa" : "");
             const alvo = p.encaixe ? this.projeto.parte(p.encaixe.alvo) : null;
-            b.innerHTML = "<b>" + esc(p.nome || "Parte") + "</b><span>" + (p.tipo == "viga" ? "viga curva" : "blocos") +
-                (alvo ? " · presa em " + esc(alvo.nome) + (p.encaixe.ang ? " a " + (+p.encaixe.ang.toFixed(2)) + "°" : "") : " · solta") + "</span>";
-            b.addEventListener("click", () => this.selecionarParte(p.id));
+            const n = document.createElement("b");
+            n.textContent = p.nome;
+            const sp = document.createElement("span");
+            sp.textContent = alvo ? "no " + Editor.nomeDoPonto(this.projeto, p) + " de " + alvo.nome + (p.encaixe.ang ? " · " + (+p.encaixe.ang.toFixed(2)) + "°" : "") : "base";
+            b.appendChild(n);
+            b.appendChild(sp);
+            b.addEventListener("click", () => this.selecionarCopia(p.id));
             el.appendChild(b);
         }
     }
-    desenharEncaixe() {
-        const el = document.getElementById("painel-encaixe");
-        const a = this.projeto.ativaParte();
-        const esc = (t) => t.replace(/[&<>"]/g, c => "&#" + c.charCodeAt(0) + ";");
-        const alvoParte = this.alvo ? this.projeto.parte(this.alvo.parte) : null;
-        const furoTxt = a.tipo == "blocos" ? "o furo onde está o cursor" : "o furo escolhido na viga (" + (this.furoVigaEscolhido + 1) + ")";
+    static nomeDoPonto(pr, p) {
+        const alvo = pr.parte(p.encaixe.alvo);
+        if (!alvo)
+            return "ponto";
+        const pa = v3(p.encaixe.pA);
+        const lista = pontosDaParte(alvo, editor.measurements);
+        for (const f of lista)
+            if (f.p.minus(pa).magnitude() < 1e-6)
+                return f.nome;
+        return "ponto";
+    }
+    desenharBarra() {
+        const barra = document.getElementById("barra");
+        const esc = (t) => t.replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
         let h = "";
-        h += '<p class="passo">Para prender uma parte em outra: <b>1.</b> na parte de base, ponha ' + (a.tipo == "blocos" ? "o cursor" : "a seleção") +
-            ' num furo e toque em <i>Marcar furo alvo</i>. <b>2.</b> Ative a parte que vai ser presa, escolha o furo dela e toque em <i>Encaixar aqui</i>. <b>3.</b> Escolha o ângulo.</p>';
-        h += '<div class="part-buttons"><button id="marcar-alvo">Marcar furo alvo</button>';
-        if (alvoParte && alvoParte.id != a.id)
-            h += '<button id="encaixar" class="principal">Encaixar aqui</button>';
-        h += '</div>';
-        if (alvoParte) {
-            h += '<p class="fineprint">Alvo: ' + esc(this.alvo.furo.nome) + ' de <b>' + esc(alvoParte.nome) + '</b>' +
-                (alvoParte.id == a.id ? " (esta parte)" : "") + '. <a href="#" id="limpar-alvo">limpar</a></p>';
+        if (this.modo == "montagem" && this.armado) {
+            const m = this.projeto.molde(this.armado);
+            h = '<span class="titulo">Toque num anel verde para pôr <b>' + esc(m ? m.nome : "") + '</b> ali</span><button data-acao="cancelar">Cancelar</button>';
         }
-        h += '<p class="fineprint">Usa ' + furoTxt + '.</p>';
-        if (a.encaixe) {
-            const E = a.encaixe, alvo = this.projeto.parte(E.alvo);
-            h += '<div class="caixa-encaixe"><p>Presa em <b>' + esc(alvo ? alvo.nome : "?") + '</b>, girada <b>' + (+E.ang.toFixed(3)) + '°</b> no eixo do furo' +
-                (E.virar ? ", virada" : "") + (E.desl ? ", deslocada " + E.desl + " mm" : "") + '.</p>';
-            h += '<div class="angulos">';
-            for (const g of [0, 22.62, 36.87, 45, 53.13, 67.38, 90, 180]) {
-                for (const s of g == 0 || g == 180 ? [1] : [1, -1]) {
-                    const v = g * s;
-                    h += '<button class="chip' + (Math.abs(E.ang - v) < 0.01 ? " on" : "") + '" data-ang="' + v + '">' + (s < 0 ? "−" : "") + String(g).replace(".", ",") + '°</button>';
+        else if (this.modo == "montagem") {
+            const a = this.projeto.ativaParte();
+            if (a) {
+                h = '<span class="titulo"><b>' + esc(a.nome) + '</b>' + (a.encaixe ? "" : " (base)") + '</span>';
+                if (a.encaixe) {
+                    const E = a.encaixe;
+                    const nPontos = pontosDaParte(a, this.measurements).length;
+                    h += '<div class="angulos">';
+                    for (const g of [-90, -67.38, -53.13, -45, -36.87, -22.62, 0, 22.62, 36.87, 45, 53.13, 67.38, 90, 180]) {
+                        h += '<button class="chip' + (Math.abs(E.ang - g) < 0.01 ? " on" : "") + '" data-acao="ang" data-v="' + g + '">' + String(g).replace(".", ",").replace("-", "−") + '°</button>';
+                    }
+                    h += '<label class="livre">° <input id="ang-livre" type="text" inputmode="decimal" value="' + (+E.ang.toFixed(3)) + '"></label></div>';
+                    h += '<div class="acoes">';
+                    if (nPontos > 1)
+                        h += '<button data-acao="ponto" data-v="-1">◀</button><span class="qual">' + esc(pontosDaParte(a, this.measurements)[E.iB || 0] ? pontosDaParte(a, this.measurements)[E.iB || 0].nome : "") + ' dela</span><button data-acao="ponto" data-v="1">▶</button>';
+                    h += '<button data-acao="virar">Virar</button><button data-acao="subir">▲ 2 mm</button><button data-acao="descer">▼ 2 mm</button>';
                 }
+                else {
+                    h += '<div class="acoes">';
+                }
+                h += '<button data-acao="editar">Editar peça</button><button data-acao="remover" class="perigo">Remover</button><button data-acao="fechar" title="Fechar">×</button></div>';
             }
-            h += '</div>';
-            h += '<div class="group linha"><span class="measurementhint">Ângulo livre</span><input type="text" id="ang-livre" value="' + (+E.ang.toFixed(3)) + '"><span class="unit">°</span></div>';
-            h += '<div class="part-buttons"><button id="virar">Virar lado</button><button id="subir">▲ 2 mm</button><button id="descer">▼ 2 mm</button><button id="soltar" class="perigo">Soltar</button></div>';
-            h += '<p class="fineprint">Ângulos como 36,87° e 53,13° deixam a outra ponta na grade quando o trecho tem 5 furos de comprimento (triângulo 3-4-5).</p></div>';
         }
-        else {
-            h += '<div class="caixa-encaixe"><p>Parte solta. Mover 4 mm:</p><div class="part-buttons mover">' +
-                '<button data-m="-1,0,0">X−</button><button data-m="1,0,0">X+</button><button data-m="0,-1,0">Y−</button><button data-m="0,1,0">Y+</button><button data-m="0,0,-1">Z−</button><button data-m="0,0,1">Z+</button></div>' +
-                '<p>Girar 90°:</p><div class="part-buttons"><button data-g="1,0,0">em X</button><button data-g="0,1,0">em Y</button><button data-g="0,0,1">em Z</button></div></div>';
-        }
-        el.innerHTML = h;
-        const liga = (id, f) => { const b = document.getElementById(id); if (b)
-            b.addEventListener("click", (e) => { e.preventDefault(); f(); }); };
-        liga("marcar-alvo", () => this.marcarAlvo());
-        liga("encaixar", () => this.encaixar());
-        liga("limpar-alvo", () => { this.alvo = null; this.atualizarPaineis(); });
-        liga("virar", () => this.mudarEncaixe(E => { E.virar = !E.virar; }));
-        liga("subir", () => this.mudarEncaixe(E => { E.desl += 2; }));
-        liga("descer", () => this.mudarEncaixe(E => { E.desl -= 2; }));
-        liga("soltar", () => { this.projeto.soltar(a); this.updateMesh(); this.atualizarPaineis(); });
-        el.querySelectorAll("[data-ang]").forEach(b => b.addEventListener("click", () => this.mudarEncaixe(E => { E.ang = +b.dataset.ang; })));
-        el.querySelectorAll("[data-m]").forEach(b => b.addEventListener("click", () => this.moverLivre(v3(b.dataset.m.split(",").map(n => +n * 0.5)))));
-        el.querySelectorAll("[data-g]").forEach(b => b.addEventListener("click", () => this.girarLivre(v3(b.dataset.g.split(",").map(Number)))));
-        const livre = document.getElementById("ang-livre");
-        if (livre)
-            livre.addEventListener("change", () => {
-                const v = parseFloat(livre.value.replace(",", "."));
-                if (isFinite(v))
-                    this.mudarEncaixe(E => { E.ang = v; });
-            });
+        barra.innerHTML = h;
+        barra.hidden = !h;
     }
     desenharPainelViga() {
-        const a = this.projeto.ativaParte(), s = a.viga;
+        const a = this.vista().ativaParte(), s = a.viga;
         const el = document.getElementById("corpo-viga");
-        const furos = furosDaViga(a);
-        if (this.furoVigaEscolhido >= furos.length)
-            this.furoVigaEscolhido = furos.length - 1;
         let h = '<div class="group"><span class="editorhint">Espessura</span>' +
             '<input type="radio" id="vg-cheia" name="vg-esp" value="cheia"' + (s.espessura != "meia" ? " checked" : "") + '><label class="radiolabel" for="vg-cheia">Cheia</label>' +
             '<input type="radio" id="vg-meia" name="vg-esp" value="meia"' + (s.espessura == "meia" ? " checked" : "") + '><label class="radiolabel" for="vg-meia">Meia</label></div>';
@@ -2236,15 +2481,13 @@ class Editor {
         h += '<p class="fineprint">Trechos, a partir do furo 1. Na reta, o ângulo é o giro antes dela; na curva, quanto ela vira.</p>';
         s.segmentos.forEach((g, i) => {
             h += '<div class="trecho" data-i="' + i + '"><select data-k="tipo"><option value="reta"' + (g.tipo == "reta" ? " selected" : "") + '>Reta</option><option value="curva"' + (g.tipo == "curva" ? " selected" : "") + '>Curva</option></select>' +
-                '<label>furos <input data-k="furos" type="number" min="1" max="40" value="' + g.furos + '"></label>' +
-                '<label>ângulo <input data-k="angulo" type="number" step="any" value="' + g.angulo + '"></label>' +
+                '<label>furos <input data-k="furos" type="number" min="1" max="40" value="' + (+g.furos) + '"></label>' +
+                '<label>ângulo <input data-k="angulo" type="number" step="any" value="' + (+g.angulo) + '"></label>' +
                 '<button class="mini apagar-trecho" title="Apagar trecho">×</button></div>';
         });
         h += '<div class="part-buttons"><button id="vg-reta">+ Reta</button><button id="vg-curva">+ Curva</button></div>';
-        h += '<div class="group"><span class="editorhint">Furo usado no encaixe</span><select id="vg-furo-enc">' +
-            furos.map((f, i) => '<option value="' + i + '"' + (i == this.furoVigaEscolhido ? " selected" : "") + '>Furo ' + (i + 1) + '</option>').join("") + '</select></div>';
         el.innerHTML = h;
-        const mudou = () => { a.versao++; a.malhaViga = null; this.updateMesh(); this.desenharPainelViga(); this.desenharEncaixe(); };
+        const mudou = () => { a.versao++; a.malhaViga = null; this.updateMesh(); this.desenharPainelViga(); };
         el.querySelectorAll('input[name="vg-esp"]').forEach(r => r.addEventListener("change", () => { s.espessura = r.value; mudou(); }));
         el.querySelectorAll('input[name="vg-furo"]').forEach(r => r.addEventListener("change", () => { s.padrao = r.value; mudou(); }));
         el.querySelectorAll(".trecho").forEach(row => {
@@ -2265,25 +2508,20 @@ class Editor {
         });
         document.getElementById("vg-reta").addEventListener("click", () => { s.segmentos.push({ tipo: "reta", furos: 2, angulo: 0 }); mudou(); });
         document.getElementById("vg-curva").addEventListener("click", () => { s.segmentos.push({ tipo: "curva", furos: 3, angulo: 90 }); mudou(); });
-        document.getElementById("vg-furo-enc").addEventListener("change", (e) => {
-            this.furoVigaEscolhido = +e.target.value;
-            this.desenharEncaixe();
-        });
     }
     carregarDoCatalogo(codigo, nome) {
-        const a = this.projeto.ativaParte();
-        if (a.tipo != "blocos") {
-            avisar("Ative uma parte de blocos para usar o catálogo.");
+        if (!this.podeEditarBlocos()) {
+            avisar("Abra uma peça de blocos em \"Editar peça\" para usar o catálogo.");
             return;
         }
+        const m = this.projeto.molde(this.moldeEditando);
         const nova = Part.fromString(codigo);
-        a.part.blocks.clear();
+        this.part.blocks.clear();
         for (const pos of nova.blocks.keys())
-            a.part.blocks.set(pos, nova.blocks.get(pos));
-        a.nome = nome;
-        if (this.projeto.partes.length == 1)
-            this.setName(nome);
-        this.updateMesh(this.projeto.partes.length == 1);
+            this.part.blocks.set(pos, nova.blocks.get(pos));
+        if (m)
+            m.nome = nome;
+        this.updateMesh(true);
         this.atualizarPaineis();
     }
 }
@@ -3623,6 +3861,420 @@ function lerLocal() {
         return null;
     }
 }
+// Grade8 — assistente Claude dentro da ferramenta.
+// Usa o Claude de quem está usando a página (capacidade "sample" do artefato), sem chave de API.
+// Fora do Claude (GitHub Pages), o painel não aparece.
+const INSTRUCOES = `Você é o assistente do Grade8, um modelador de peças compatíveis com LEGO Technic para impressão 3D.
+Responda em português do Brasil, curto e direto. Faça as mudanças com as ferramentas; não peça para a pessoa clicar se você mesmo pode fazer.
+
+Como o Grade8 funciona:
+- Há uma BIBLIOTECA de peças (moldes). Cada peça é de "blocos" (grade Technic) ou uma "viga" com trechos retos e curvos.
+- O ROBÔ é feito de cópias dessas peças. A primeira é a base; cada outra fica PRESA num ponto de conexão (furo ou pino) de uma peça já no robô, usando um ponto de conexão dela mesma, girada em torno do eixo desse ponto.
+- Ao exportar, tudo vira um sólido só e os furos são recortados de novo.
+
+Grade das peças de blocos (unidades de 8 mm, Y para cima):
+- Cada bloco ocupa a célula (x, y, z) inteira, de x a x+1 etc. O furo/pino atravessa a célula ao longo da "orientacao" (x, y ou z).
+- Uma viga Technic deitada de 5 furos: células (0,0,0) a (4,0,0) com orientacao "y" e tipo "furo_pino".
+- Uma placa: várias células com orientacao "y". Uma parede de pé com furos na horizontal: orientacao "z" ou "x".
+- Tipos: furo_pino, furo_cruz, pino (pino macho saindo), eixo (eixo em cruz saindo), macico, bola.
+- "inteiro": false faz meio bloco (4 mm) ao longo da orientação. "arredondado": true (padrão) deixa as pontas redondas.
+
+Ângulos úteis no encaixe: 90, 45, 53.13 e 36.87 (triângulo 3-4-5: a outra ponta cai na grade quando o trecho tem 5 furos), 22.62 e 67.38 (5-12-13).
+Depois de mudar algo, diga em uma ou duas frases o que fez. Se a pessoa pedir algo impossível de imprimir ou que não encaixa em LEGO, diga.`;
+class Assistente {
+    ed;
+    sample = null;
+    historico = [];
+    ocupado = false;
+    imagens = false;
+    constructor(ed) {
+        this.ed = ed;
+        if (typeof claude === "undefined" || !claude || !claude.use)
+            return;
+        claude.use("sample").then((s) => {
+            if (!s)
+                return;
+            this.sample = s;
+            if (s.limits)
+                s.limits().then((l) => { this.imagens = !!(l && l.images); }).catch(() => { });
+            this.montar();
+        }).catch(() => { });
+    }
+    montar() {
+        const caixa = document.getElementById("assistente");
+        caixa.hidden = false;
+        const enviar = () => this.perguntar();
+        document.getElementById("ia-enviar").addEventListener("click", (e) => { e.preventDefault(); enviar(); });
+        document.getElementById("ia-texto").addEventListener("keydown", (e) => {
+            if (e.key == "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                enviar();
+            }
+        });
+        document.getElementById("ia-limpar").addEventListener("click", (e) => {
+            e.preventDefault();
+            this.historico = [];
+            document.getElementById("ia-log").innerHTML = "";
+        });
+    }
+    escrever(quem, texto) {
+        const log = document.getElementById("ia-log");
+        const d = document.createElement("div");
+        d.className = "ia-msg " + quem;
+        d.textContent = texto;
+        log.appendChild(d);
+        log.scrollTop = log.scrollHeight;
+        return d;
+    }
+    imagemDaVista() {
+        try {
+            this.ed.camera.render();
+            const url = this.ed.canvas.toDataURL("image/png");
+            const bin = atob(url.split(",")[1]);
+            const a = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++)
+                a[i] = bin.charCodeAt(i);
+            return new Blob([a], { type: "image/png" });
+        }
+        catch (e) {
+            return null;
+        }
+    }
+    async perguntar() {
+        if (this.ocupado || !this.sample)
+            return;
+        const campo = document.getElementById("ia-texto");
+        const texto = campo.value.trim();
+        if (!texto)
+            return;
+        campo.value = "";
+        this.escrever("eu", texto);
+        const resposta = this.escrever("ia", "Pensando…");
+        this.ocupado = true;
+        document.getElementById("ia-enviar").disabled = true;
+        const estado = JSON.stringify(this.estado());
+        const msg = (this.historico.length ? "" : INSTRUCOES + "\n\n") +
+            "Estado atual do projeto (JSON):\n" + estado + "\n\nPedido: " + texto;
+        const conversa = this.historico.concat([{ role: "user", content: msg }]);
+        try {
+            const opts = {
+                tools: this.ferramentas(),
+                onText: (r) => { if (r && typeof r.text == "string" && r.text)
+                    resposta.textContent = r.text; },
+                cache: false
+            };
+            const img = this.imagens && document.getElementById("ia-imagem").checked ? this.imagemDaVista() : null;
+            if (img)
+                opts.images = [img];
+            const r = await this.sample(conversa, opts);
+            const final = (r && r.text) || "Feito.";
+            resposta.textContent = final;
+            this.historico = conversa.concat([{ role: "assistant", content: final }]).slice(-12);
+            if (this.historico.length && this.historico[0].role != "user")
+                this.historico.shift();
+        }
+        catch (e) {
+            const c = e && e.code;
+            resposta.textContent = c == "not_granted" ? "O assistente não foi autorizado." :
+                c == "rate_limited" ? "Muitos pedidos seguidos; espere um pouco e tente de novo." :
+                    "Não deu certo: " + ((e && e.message) || c || e);
+        }
+        finally {
+            this.ocupado = false;
+            document.getElementById("ia-enviar").disabled = false;
+        }
+    }
+    // ---------- o que o Claude enxerga ----------
+    estado() {
+        const pr = this.ed.projeto, m = this.ed.measurements;
+        return {
+            modo: this.ed.modo,
+            peca_em_edicao: this.ed.modo == "peca" ? this.ed.moldeEditando : null,
+            biblioteca: pr.moldes.map(mo => {
+                const tmp = Object.assign(new Parte(), { tipo: mo.tipo, part: mo.part, viga: mo.viga });
+                return {
+                    molde: mo.id, nome: mo.nome, tipo: mo.tipo,
+                    pontos: pontosDaParte(tmp, m).length,
+                    blocos: mo.tipo == "blocos" ? Assistente.celulas(mo.part).length : undefined,
+                    viga: mo.tipo == "viga" ? mo.viga : undefined
+                };
+            }),
+            robo: pr.partes.map(p => ({
+                parte: p.id, nome: p.nome, molde: p.molde,
+                preso_em: p.encaixe ? {
+                    parte: p.encaixe.alvo,
+                    ponto: this.indicePonto(pr.parte(p.encaixe.alvo), v3(p.encaixe.pA)),
+                    ponto_da_peca: p.encaixe.iB || 0,
+                    angulo: p.encaixe.ang, virar: p.encaixe.virar, desl_mm: p.encaixe.desl
+                } : "base"
+            })),
+            selecionada: pr.ativa || null
+        };
+    }
+    indicePonto(p, pos) {
+        if (!p)
+            return -1;
+        const l = pontosDaParte(p, this.ed.measurements);
+        for (let i = 0; i < l.length; i++)
+            if (l[i].p.minus(pos).magnitude() < 1e-6)
+                return i;
+        return -1;
+    }
+    // células inteiras de uma peça de blocos
+    static celulas(part) {
+        const nomes = {};
+        nomes[BlockType.PinHole] = "furo_pino";
+        nomes[BlockType.AxleHole] = "furo_cruz";
+        nomes[BlockType.Pin] = "pino";
+        nomes[BlockType.Axle] = "eixo";
+        nomes[BlockType.Solid] = "macico";
+        nomes[BlockType.BallJoint] = "bola";
+        const out = [];
+        for (const pos of part.blocks.keys()) {
+            const b = part.blocks.get(pos);
+            const f = FORWARD[b.orientation];
+            const antes = part.blocks.getOrNull(pos.minus(f));
+            if (antes && antes.orientation == b.orientation && pos.dot(f) % 2 != 0)
+                continue; // segunda metade
+            const prox = part.blocks.getOrNull(pos.plus(f));
+            out.push({ x: Math.floor(pos.x / 2), y: Math.floor(pos.y / 2), z: Math.floor(pos.z / 2), orientacao: ["x", "y", "z"][b.orientation], tipo: nomes[b.type], inteiro: !!(prox && prox.orientation == b.orientation), arredondado: b.rounded });
+        }
+        return out;
+    }
+    static colocar(part, c) {
+        const o = c.orientacao == "x" ? Orientation.X : c.orientacao == "z" ? Orientation.Z : Orientation.Y;
+        const tipos = { furo_pino: BlockType.PinHole, furo_cruz: BlockType.AxleHole, pino: BlockType.Pin, eixo: BlockType.Axle, macico: BlockType.Solid, bola: BlockType.BallJoint };
+        const t = tipos[c.tipo] != null ? tipos[c.tipo] : BlockType.PinHole;
+        const p = new Vector3(2 * Math.round(+c.x || 0), 2 * Math.round(+c.y || 0), 2 * Math.round(+c.z || 0));
+        const r = c.arredondado !== false;
+        part.placeBlockForced(p, new Block(o, t, r));
+        if (c.inteiro !== false)
+            part.placeBlockForced(p.plus(FORWARD[o]), new Block(o, t, r));
+    }
+    static tirar(part, c) {
+        const p = new Vector3(2 * Math.round(+c.x || 0), 2 * Math.round(+c.y || 0), 2 * Math.round(+c.z || 0));
+        for (const o of [Orientation.X, Orientation.Y, Orientation.Z]) {
+            for (const q of [p, p.plus(FORWARD[o])]) {
+                const b = part.blocks.getOrNull(q);
+                if (b && b.orientation == o)
+                    part.blocks.remove(q);
+            }
+        }
+    }
+    atualizar() {
+        const ed = this.ed;
+        for (const p of this.ed.projeto.partes) {
+            p.malhaLocal = null;
+            p.malhaViga = null;
+            p.versao++;
+        }
+        if (this.ed.modo == "peca" && this.ed.edicao)
+            for (const p of this.ed.edicao.partes) {
+                p.malhaLocal = null;
+                p.malhaViga = null;
+                p.versao++;
+            }
+        ed.sincronizarParte();
+        this.ed.updateMesh(true);
+        this.ed.atualizarPaineis();
+    }
+    // ---------- ferramentas ----------
+    ferramentas() {
+        const ed = this.ed, pr = () => ed.projeto, m = ed.measurements;
+        const celula = {
+            type: "object", properties: {
+                x: { type: "integer" }, y: { type: "integer" }, z: { type: "integer" },
+                orientacao: { type: "string", enum: ["x", "y", "z"] },
+                tipo: { type: "string", enum: ["furo_pino", "furo_cruz", "pino", "eixo", "macico", "bola"] },
+                inteiro: { type: "boolean" }, arredondado: { type: "boolean" }
+            }, required: ["x", "y", "z", "orientacao", "tipo"]
+        };
+        const segmentos = {
+            type: "array", items: {
+                type: "object", properties: {
+                    tipo: { type: "string", enum: ["reta", "curva"] }, furos: { type: "integer", minimum: 1, maximum: 40 },
+                    angulo: { type: "number", description: "reta: giro antes do trecho; curva: quanto ela vira (graus)" }
+                }, required: ["tipo", "furos", "angulo"]
+            }
+        };
+        const exige = (c, msg) => { if (!c)
+            throw new Error(msg); return c; };
+        return [
+            {
+                name: "ver_pontos", description: "Lista os pontos de conexão (furos e pinos) de uma parte do robô ou de um molde da biblioteca, com o número de cada um e a posição em mm no mundo.",
+                inputSchema: { type: "object", properties: { parte: { type: "integer" }, molde: { type: "integer" } } },
+                execute: (a) => {
+                    let p = a.parte ? pr().parte(a.parte) : null, M = Tr.id();
+                    if (p)
+                        M = pr().mundo(p);
+                    else {
+                        const mo = exige(pr().molde(a.molde), "Parte ou molde não encontrado.");
+                        p = Object.assign(new Parte(), { tipo: mo.tipo, part: mo.part, viga: mo.viga });
+                    }
+                    return pontosDaParte(p, m).map((f, i) => {
+                        const c = M.aplicar(f.p).times(m.technicUnit), e = M.girar(f.e);
+                        return { ponto: i, nome: f.nome, tipo: f.tipo, centro_mm: [+c.x.toFixed(1), +c.y.toFixed(1), +c.z.toFixed(1)], eixo: [+e.x.toFixed(2), +e.y.toFixed(2), +e.z.toFixed(2)] };
+                    }).slice(0, 200);
+                }
+            },
+            {
+                name: "ver_blocos", description: "Lista as células de uma peça de blocos da biblioteca.",
+                inputSchema: { type: "object", properties: { molde: { type: "integer" } }, required: ["molde"] },
+                execute: (a) => { const mo = exige(pr().molde(a.molde), "Molde não encontrado."); if (mo.tipo != "blocos")
+                    throw new Error("Não é peça de blocos."); return Assistente.celulas(mo.part).slice(0, 400); }
+            },
+            {
+                name: "criar_peca_blocos", description: "Cria uma peça de blocos nova na biblioteca a partir de células.",
+                inputSchema: { type: "object", properties: { nome: { type: "string" }, blocos: { type: "array", items: celula } }, required: ["nome", "blocos"] },
+                execute: (a) => {
+                    const mo = pr().novoMolde(String(a.nome || "Peça"), "blocos", "");
+                    for (const c of a.blocos || [])
+                        Assistente.colocar(mo.part, c);
+                    this.atualizar();
+                    return { molde: mo.id, pontos: pontosDaParte(Object.assign(new Parte(), { tipo: "blocos", part: mo.part }), m).length };
+                }
+            },
+            {
+                name: "editar_peca_blocos", description: "Muda uma peça de blocos da biblioteca (vale para todas as cópias no robô).",
+                inputSchema: { type: "object", properties: { molde: { type: "integer" }, limpar: { type: "boolean" }, adicionar: { type: "array", items: celula }, remover: { type: "array", items: { type: "object", properties: { x: { type: "integer" }, y: { type: "integer" }, z: { type: "integer" } } } }, nome: { type: "string" } }, required: ["molde"] },
+                execute: (a) => {
+                    const mo = exige(pr().molde(a.molde), "Molde não encontrado.");
+                    if (mo.tipo != "blocos")
+                        throw new Error("Não é peça de blocos.");
+                    if (a.limpar)
+                        mo.part.blocks.clear();
+                    for (const c of a.remover || [])
+                        Assistente.tirar(mo.part, c);
+                    for (const c of a.adicionar || [])
+                        Assistente.colocar(mo.part, c);
+                    if (a.nome)
+                        mo.nome = String(a.nome);
+                    this.atualizar();
+                    return { molde: mo.id, celulas: Assistente.celulas(mo.part).length };
+                }
+            },
+            {
+                name: "criar_viga", description: "Cria uma viga com trechos retos e curvos na biblioteca.",
+                inputSchema: { type: "object", properties: { nome: { type: "string" }, espessura: { type: "string", enum: ["cheia", "meia"] }, furos: { type: "string", enum: ["pino", "cruz"] }, segmentos }, required: ["nome", "segmentos"] },
+                execute: (a) => {
+                    const mo = pr().novoMolde(String(a.nome || "Viga"), "viga", { tipo: "viga", espessura: a.espessura == "meia" ? "meia" : "cheia", padrao: a.furos == "cruz" ? "cruz" : "pino", furos: {}, segmentos: a.segmentos });
+                    this.atualizar();
+                    return { molde: mo.id };
+                }
+            },
+            {
+                name: "editar_viga", description: "Muda uma viga da biblioteca.",
+                inputSchema: { type: "object", properties: { molde: { type: "integer" }, nome: { type: "string" }, espessura: { type: "string", enum: ["cheia", "meia"] }, furos: { type: "string", enum: ["pino", "cruz"] }, segmentos }, required: ["molde"] },
+                execute: (a) => {
+                    const mo = exige(pr().molde(a.molde), "Molde não encontrado.");
+                    if (mo.tipo != "viga")
+                        throw new Error("Não é viga.");
+                    if (a.nome)
+                        mo.nome = String(a.nome);
+                    if (a.espessura)
+                        mo.viga.espessura = a.espessura;
+                    if (a.furos)
+                        mo.viga.padrao = a.furos;
+                    if (Array.isArray(a.segmentos) && a.segmentos.length)
+                        mo.viga.segmentos = a.segmentos;
+                    this.atualizar();
+                    return { molde: mo.id };
+                }
+            },
+            {
+                name: "copiar_do_catalogo", description: "Copia uma peça LEGO pronta do catálogo para a biblioteca. Sem 'nome', devolve a lista do catálogo.",
+                inputSchema: { type: "object", properties: { nome: { type: "string" } } },
+                execute: (a) => {
+                    if (!a.nome)
+                        return catalog.items.map(i => i.name);
+                    const it = catalog.items.filter(i => i.name.toLowerCase().trim() == String(a.nome).toLowerCase().trim())[0];
+                    if (!it)
+                        throw new Error("Não achei no catálogo. Chame sem nome para ver a lista.");
+                    const mo = pr().novoMolde(it.name.trim(), "blocos", it.string);
+                    this.atualizar();
+                    return { molde: mo.id };
+                }
+            },
+            {
+                name: "adicionar_no_robo", description: "Põe uma cópia de um molde no robô, presa no ponto 'no_ponto' da parte 'em_parte'. Se o robô estiver vazio, vira a base (sem em_parte).",
+                inputSchema: { type: "object", properties: { molde: { type: "integer" }, em_parte: { type: "integer" }, no_ponto: { type: "integer" }, ponto_da_peca: { type: "integer" }, angulo: { type: "number" }, virar: { type: "boolean" }, desl_mm: { type: "number" } }, required: ["molde"] },
+                execute: (a) => {
+                    const mo = exige(pr().molde(a.molde), "Molde não encontrado.");
+                    if (!pr().partes.length) {
+                        const p = pr().instanciar(mo);
+                        p.livre = Tr.id();
+                        pr().ativa = p.id;
+                        this.atualizar();
+                        return { parte: p.id, base: true };
+                    }
+                    const alvo = exige(pr().parte(a.em_parte), "Parte 'em_parte' não encontrada.");
+                    const pa = pontosDaParte(alvo, m), f = exige(pa[a.no_ponto | 0], "Ponto inexistente; use ver_pontos.");
+                    const p = pr().instanciar(mo);
+                    const meus = pontosDaParte(p, m);
+                    const iB = Math.max(0, Math.min(meus.length - 1, a.ponto_da_peca | 0));
+                    const g = meus[iB];
+                    if (!g) {
+                        pr().partes.pop();
+                        throw new Error("A peça não tem ponto de conexão.");
+                    }
+                    p.encaixe = { alvo: alvo.id, pA: arr(f.p), eA: arr(f.e), rA: arr(f.r), pB: arr(g.p), eB: arr(g.e), rB: arr(g.r), ang: +a.angulo || 0, virar: !!a.virar, desl: +a.desl_mm || 0 };
+                    p.encaixe.iB = iB;
+                    pr().ativa = p.id;
+                    this.atualizar();
+                    return { parte: p.id };
+                }
+            },
+            {
+                name: "ajustar_encaixe", description: "Muda ângulo, lado, deslocamento ou o ponto da própria peça de uma parte já presa.",
+                inputSchema: { type: "object", properties: { parte: { type: "integer" }, angulo: { type: "number" }, virar: { type: "boolean" }, desl_mm: { type: "number" }, ponto_da_peca: { type: "integer" } }, required: ["parte"] },
+                execute: (a) => {
+                    const p = exige(pr().parte(a.parte), "Parte não encontrada.");
+                    const E = exige(p.encaixe, "Essa parte é a base; não está presa.");
+                    if (a.angulo != null)
+                        E.ang = +a.angulo;
+                    if (a.virar != null)
+                        E.virar = !!a.virar;
+                    if (a.desl_mm != null)
+                        E.desl = +a.desl_mm;
+                    if (a.ponto_da_peca != null) {
+                        const meus = pontosDaParte(p, m), g = exige(meus[a.ponto_da_peca | 0], "Ponto inexistente.");
+                        E.pB = arr(g.p);
+                        E.eB = arr(g.e);
+                        E.rB = arr(g.r);
+                        E.iB = a.ponto_da_peca | 0;
+                    }
+                    pr().ativa = p.id;
+                    this.atualizar();
+                    return { ok: true };
+                }
+            },
+            {
+                name: "remover_do_robo", description: "Tira uma parte do robô (e o que estiver preso nela).",
+                inputSchema: { type: "object", properties: { parte: { type: "integer" } }, required: ["parte"] },
+                execute: (a) => {
+                    const p = exige(pr().parte(a.parte), "Parte não encontrada.");
+                    const fora = [p].concat(pr().dependentes(p));
+                    pr().partes = pr().partes.filter(q => fora.indexOf(q) < 0);
+                    pr().ativa = 0;
+                    this.atualizar();
+                    return { removidas: fora.length };
+                }
+            },
+            {
+                name: "abrir", description: "Mostra o robô (montagem) ou abre um molde para edição na tela.",
+                inputSchema: { type: "object", properties: { modo: { type: "string", enum: ["montagem", "peca"] }, molde: { type: "integer" } }, required: ["modo"] },
+                execute: (a) => {
+                    const e = ed;
+                    if (a.modo == "peca")
+                        e.editarPeca(+a.molde || (pr().moldes[0] && pr().moldes[0].id));
+                    else
+                        e.voltarMontagem();
+                    return { modo: ed.modo };
+                }
+            }
+        ];
+    }
+}
 // Grade8 — conversa com o motor de união (motor.js), em segundo plano quando dá.
 class Motor {
     worker = null;
@@ -3863,8 +4515,18 @@ class Tr {
 }
 const v3 = (a) => new Vector3(a[0], a[1], a[2]);
 const arr = (v) => [v.x, v.y, v.z];
+// Peça da biblioteca (molde). As partes da montagem são cópias que apontam para um molde:
+// editar o molde muda todas as cópias.
+class Molde {
+    id;
+    nome;
+    tipo;
+    part = null;
+    viga = null;
+}
 class Parte {
     id;
+    molde = 0;
     nome;
     tipo;
     part = null; // blocos
@@ -3896,6 +4558,8 @@ function furosDaViga(parte) {
 }
 class Projeto {
     nome = "";
+    moldes = [];
+    proximoMolde = 1;
     partes = [];
     ativa = 0;
     proximo = 1;
@@ -3906,24 +4570,53 @@ class Projeto {
         return null;
     }
     ativaParte() {
-        return this.parte(this.ativa) || this.partes[0];
+        return this.parte(this.ativa) || this.partes[0] || null;
     }
-    novaBlocos(nome, codigo) {
+    molde(id) {
+        for (const m of this.moldes)
+            if (m.id == id)
+                return m;
+        return null;
+    }
+    novoMolde(nome, tipo, codigoOuSpec) {
+        const m = new Molde();
+        m.id = this.proximoMolde++;
+        m.nome = nome;
+        m.tipo = tipo;
+        if (tipo == "blocos")
+            m.part = Part.fromString(codigoOuSpec);
+        else
+            m.viga = codigoOuSpec;
+        this.moldes.push(m);
+        return m;
+    }
+    // nova cópia de um molde na montagem
+    instanciar(m) {
         const p = new Parte();
         p.id = this.proximo++;
-        p.nome = nome;
-        p.tipo = "blocos";
-        p.part = Part.fromString(codigo);
+        this.ligar(p, m);
+        const iguais = this.partes.filter(q => q.molde == m.id).length;
+        p.nome = m.nome + (iguais ? " #" + (iguais + 1) : "");
         this.partes.push(p);
         return p;
     }
-    novaViga(nome, spec) {
-        const p = new Parte();
-        p.id = this.proximo++;
+    ligar(p, m) {
+        p.molde = m.id;
+        p.tipo = m.tipo;
+        p.part = m.part;
+        p.viga = m.viga;
+    }
+    copiasDe(m) {
+        return this.partes.filter(p => p.molde == m.id);
+    }
+    novaBlocos(nome, codigo) {
+        const p = this.instanciar(this.novoMolde(nome, "blocos", codigo));
         p.nome = nome;
-        p.tipo = "viga";
-        p.viga = spec;
-        this.partes.push(p);
+        return p;
+    }
+    novaViga(nome, spec) {
+        const p = this.instanciar(this.novoMolde(nome, "viga", spec));
+        p.nome = nome;
         return p;
     }
     // posição no mundo (sobe pela cadeia de encaixes)
@@ -3963,11 +4656,14 @@ class Projeto {
     }
     paraJSON() {
         return {
-            v: 1, nome: this.nome, ativa: this.ativa,
+            v: 2, nome: this.nome, ativa: this.ativa,
+            moldes: this.moldes.map(m => ({
+                id: m.id, nome: m.nome, tipo: m.tipo,
+                blocos: m.tipo == "blocos" ? m.part.toString() : undefined,
+                viga: m.tipo == "viga" ? m.viga : undefined
+            })),
             partes: this.partes.map(p => ({
-                id: p.id, nome: p.nome, tipo: p.tipo,
-                blocos: p.tipo == "blocos" ? p.part.toString() : undefined,
-                viga: p.tipo == "viga" ? p.viga : undefined,
+                id: p.id, nome: p.nome, molde: p.molde,
                 livre: { R: p.livre.R, t: p.livre.t },
                 encaixe: p.encaixe
             }))
@@ -3975,24 +4671,57 @@ class Projeto {
     }
     static deJSON(d) {
         const pr = new Projeto();
-        if (!d || !Array.isArray(d.partes) || !d.partes.length)
+        if (!d || !Array.isArray(d.partes))
             throw new Error("projeto vazio");
-        for (const q of d.partes) {
-            const p = new Parte();
-            p.id = +q.id;
-            p.nome = String(q.nome || "Parte");
-            p.tipo = q.tipo == "viga" ? "viga" : "blocos";
-            if (p.tipo == "blocos")
-                p.part = Part.fromString(String(q.blocos || ""));
-            else
-                p.viga = q.viga;
+        const lerLivre = (q, p) => {
             if (q.livre && Array.isArray(q.livre.R) && q.livre.R.length == 9)
                 p.livre = new Tr(q.livre.R.map(Number), q.livre.t.map(Number));
-            p.encaixe = q.encaixe || null;
-            pr.partes.push(p);
-            pr.proximo = Math.max(pr.proximo, p.id + 1);
+        };
+        if (d.v == 2) {
+            for (const q of d.moldes || []) {
+                const m = new Molde();
+                m.id = +q.id;
+                m.nome = String(q.nome || "Peça");
+                m.tipo = q.tipo == "viga" ? "viga" : "blocos";
+                if (m.tipo == "blocos")
+                    m.part = Part.fromString(String(q.blocos || ""));
+                else
+                    m.viga = q.viga;
+                pr.moldes.push(m);
+                pr.proximoMolde = Math.max(pr.proximoMolde, m.id + 1);
+            }
+            for (const q of d.partes) {
+                const m = pr.molde(+q.molde);
+                if (!m)
+                    continue;
+                const p = new Parte();
+                p.id = +q.id;
+                p.nome = String(q.nome || m.nome);
+                pr.ligar(p, m);
+                lerLivre(q, p);
+                p.encaixe = q.encaixe || null;
+                pr.partes.push(p);
+                pr.proximo = Math.max(pr.proximo, p.id + 1);
+            }
         }
-        pr.ativa = pr.parte(+d.ativa) ? +d.ativa : pr.partes[0].id;
+        else {
+            // versão 1: cada parte vira uma peça da biblioteca
+            for (const q of d.partes) {
+                const tipo = q.tipo == "viga" ? "viga" : "blocos";
+                const m = pr.novoMolde(String(q.nome || "Peça"), tipo, tipo == "blocos" ? String(q.blocos || "") : q.viga);
+                const p = new Parte();
+                p.id = +q.id;
+                p.nome = m.nome;
+                pr.ligar(p, m);
+                lerLivre(q, p);
+                p.encaixe = q.encaixe || null;
+                pr.partes.push(p);
+                pr.proximo = Math.max(pr.proximo, p.id + 1);
+            }
+        }
+        if (!pr.moldes.length)
+            throw new Error("projeto vazio");
+        pr.ativa = pr.parte(+d.ativa) ? +d.ativa : (pr.partes.length ? pr.partes[0].id : 0);
         pr.nome = String(d.nome || "");
         return pr;
     }
@@ -4110,6 +4839,140 @@ function cortesDaViga(parte, M, m) {
 // núcleo da viga (mm) -> parte (mm): (x, y, z) -> (x, z - t/2, -y)
 function nucleoParaLocalMM(t) {
     return new Tr([1, 0, 0, 0, 0, 1, 0, -1, 0], [0, -t / 2, 0]);
+}
+// Grade8 — furos de cada parte e seleção por clique (raio da câmera).
+// Furos e pinos de uma parte, nas coordenadas dela.
+function pontosDaParte(p, m) {
+    if (p.tipo == "viga") {
+        const h = espessuraViga(p.viga, m) / 2 / m.technicUnit;
+        const mapa = p.viga.furos || {}, padrao = p.viga.padrao || "pino";
+        const lista = furosDaViga(p);
+        const n = lista.length;
+        return lista.map((f, i) => {
+            const t = mapa[i] != null ? mapa[i] : (mapa[i - n] != null ? mapa[i - n] : padrao);
+            return { p: f.p, e: f.e, r: f.r, nome: "furo " + (i + 1), h, tipo: t == "cruz" ? "cruz" : "pino" };
+        }).filter(f => f.tipo != "nenhum");
+    }
+    const part = p.part, out = [];
+    const nomeTipo = {};
+    nomeTipo[BlockType.PinHole] = "pino";
+    nomeTipo[BlockType.AxleHole] = "cruz";
+    nomeTipo[BlockType.Pin] = "pino macho";
+    nomeTipo[BlockType.Axle] = "eixo";
+    for (const pos of part.blocks.keys()) {
+        const b = part.blocks.get(pos);
+        if (!(b.type in nomeTipo))
+            continue;
+        const antes = part.blocks.getOrNull(pos.minus(b.forward));
+        if (antes && antes.orientation == b.orientation && antes.type == b.type)
+            continue; // não é início de fila
+        // percorre a fila em unidades inteiras (2 blocos de meio passo)
+        let atual = pos;
+        while (true) {
+            const prox = part.blocks.getOrNull(atual.plus(b.forward));
+            const cheio = !!(prox && prox.orientation == b.orientation && prox.type == b.type);
+            const f = furoDoCursor(atual, cheio, b.orientation);
+            out.push({ p: f.p, e: f.e, r: f.r, nome: "", h: cheio ? 0.5 : 0.25, tipo: nomeTipo[b.type], bloco: atual, o: b.orientation, cheio });
+            if (!cheio)
+                break;
+            const depois = part.blocks.getOrNull(atual.plus(b.forward.times(2)));
+            if (!depois || depois.orientation != b.orientation || depois.type != b.type)
+                break;
+            atual = atual.plus(b.forward.times(2));
+        }
+    }
+    out.forEach((f, i) => f.nome = (f.tipo == "pino macho" ? "pino " : f.tipo == "eixo" ? "eixo " : "furo ") + (i + 1));
+    return out;
+}
+function raioLocal(r, M) {
+    const inv = M.inversa();
+    return new Ray(inv.aplicar(r.point), inv.girar(r.direction).normalized());
+}
+function raioTriangulo(r, t) {
+    const e1 = t.v2.minus(t.v1), e2 = t.v3.minus(t.v1);
+    const p = r.direction.cross(e2), det = e1.dot(p);
+    if (Math.abs(det) < 1e-12)
+        return -1;
+    const inv = 1 / det, s = r.point.minus(t.v1), u = s.dot(p) * inv;
+    if (u < 0 || u > 1)
+        return -1;
+    const q = s.cross(e1), v = r.direction.dot(q) * inv;
+    if (v < 0 || u + v > 1)
+        return -1;
+    return e2.dot(q) * inv;
+}
+function raioDisco(r, c, e, raio) {
+    const den = r.direction.dot(e);
+    if (Math.abs(den) < 1e-6)
+        return -1;
+    const t = c.minus(r.point).dot(e) / den;
+    if (t < 0)
+        return -1;
+    return r.get(t).minus(c).magnitude() <= raio ? t : -1;
+}
+// O que está debaixo do clique: o corpo mais próximo e, se houver, um furo/pino visível nele.
+function escolher(raio, pr, malhas, m) {
+    let corpo = null, furo = null;
+    for (const p of pr.partes) {
+        const M = pr.mundo(p);
+        const rl = raioLocal(raio, M);
+        for (const t of malhas(p).triangles) {
+            const d = raioTriangulo(rl, t);
+            if (d > 0 && (!corpo || d < corpo.t))
+                corpo = { parte: p, t: d, local: rl.get(d) };
+        }
+        pontosDaParte(p, m).forEach((f, i) => {
+            const R = f.tipo == "pino macho" || f.tipo == "eixo" ? 0.36 : 0.44;
+            for (const s of [1, -1]) {
+                const d = raioDisco(rl, f.p.plus(f.e.times(s * (f.h + 0.05))), f.e, R);
+                if (d > 0 && (!furo || d < furo.t))
+                    furo = { parte: p, t: d, ponto: f, indice: i };
+            }
+        });
+    }
+    if (furo && (!corpo || furo.t <= corpo.t + 0.15))
+        return furo;
+    return corpo;
+}
+// Bloco de uma parte de blocos que contém um ponto local (para levar o cursor até ele).
+function blocoNoPonto(part, q, n) {
+    const dentro = q.minus(n.times(0.02)).times(2);
+    const pequeno = new Vector3(Math.floor(dentro.x), Math.floor(dentro.y), Math.floor(dentro.z));
+    for (const o of [Orientation.X, Orientation.Y, Orientation.Z]) {
+        for (let a = 0; a <= 1; a++)
+            for (let c = 0; c <= 1; c++) {
+                const pos = pequeno.minus(RIGHT[o].times(a)).minus(UP[o].times(c));
+                const b = part.blocks.getOrNull(pos);
+                if (b && b.orientation == o) {
+                    // cursor de bloco inteiro: começa no primeiro meio-bloco da unidade
+                    const antes = part.blocks.getOrNull(pos.minus(FORWARD[o]));
+                    const inicio = antes && antes.orientation == o && (pos.dot(FORWARD[o]) % 2 != 0) ? pos.minus(FORWARD[o]) : pos;
+                    return { bloco: inicio, o };
+                }
+            }
+    }
+    return null;
+}
+// Marcador: anel nas duas pontas do furo, no referencial do furo (X = r, Y = e×r, Z = e).
+function malhaMarcador(h, raioIn, raioOut) {
+    const tris = [], n = 32;
+    for (const s of [1, -1]) {
+        const z = s * (h + 0.03);
+        for (let i = 0; i < n; i++) {
+            const a1 = 2 * Math.PI * i / n, a2 = 2 * Math.PI * (i + 1) / n;
+            const p = (r, a) => new Vector3(r * Math.cos(a), r * Math.sin(a), z);
+            const A = p(raioIn, a1), B = p(raioOut, a1), C = p(raioOut, a2), D = p(raioIn, a2);
+            for (const [x, y, w] of [[A, B, C], [A, C, D]]) {
+                tris.push(new Triangle(x, y, w));
+                tris.push(new Triangle(x, w, y));
+            }
+        }
+    }
+    return new Mesh(tris);
+}
+function quadroDoFuro(f) {
+    const e = f.e.normalized(), r = f.r.minus(e.times(f.r.dot(e))).normalized(), u = e.cross(r);
+    return new Tr([r.x, u.x, e.x, r.y, u.y, e.y, r.z, u.z, e.z], [f.p.x, f.p.y, f.p.z]);
 }
 class Block {
     orientation;

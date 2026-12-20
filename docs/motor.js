@@ -44,6 +44,17 @@
     return transform(c.mat, g);
   }
 
+  function arestasSoltas(T) {
+    const m = new Map();
+    for (let i = 0; i < T.length; i += 3) for (let j = 0; j < 3; j++) {
+      const a = T[i + j], b = T[i + (j + 1) % 3], k = a * 4194304 + b;
+      m.set(k, (m.get(k) || 0) + 1);
+    }
+    let n = 0;
+    for (const [k, c] of m) { const a = Math.floor(k / 4194304), b = k % 4194304; if ((m.get(b * 4194304 + a) || 0) !== c) n++; }
+    return n;
+  }
+
   function deTriangulos(arr) {
     const poly3 = J.geometries.poly3, geom3 = J.geometries.geom3;
     const polys = [];
@@ -76,12 +87,25 @@
         corpos.push(transform(v.mat, N.construirSpec(spec, m.pf).geo));
       }
       if (!corpos.length) throw new Error('A peça está vazia.');
-      let corpo = corpos.length === 1 ? corpos[0] : union(corpos);
+      // Faces de peças diferentes exatamente no mesmo plano fazem o CSG errar (sobra buraco na malha).
+      // Cada corpo é afastado por milésimos de mm (no máximo 0,0045 mm), o que não muda nada na impressão.
+      // Se ainda sobrar aresta solta, refaz com outro afastamento.
+      const { translate } = J.transforms;
       const cortes = (m.cortes || []).map(c => corte(c, m.pf));
-      if (cortes.length) corpo = subtract(corpo, cortes.length === 1 ? cortes[0] : union(cortes));
-      const malha = N.malha(corpo);
-      if (!malha.tri.length) throw new Error('A peça ficou vazia depois de recortar os furos.');
-      return { vert: malha.vert, tri: malha.tri, volume: J.measurements.measureVolume(corpo), ms: Date.now() - t0 };
+      const furos = cortes.length ? (cortes.length === 1 ? cortes[0] : union(cortes)) : null;
+      let melhor = null;
+      for (let tentativa = 0; tentativa < 4; tentativa++) {
+        const d = i => (((i + tentativa * 3) % 7) - 3) * 0.0015;
+        const afastados = corpos.map((g, k) => k === 0 ? g : translate([d(k), d(k + 2), d(k + 4)], g));
+        let corpo = afastados.length === 1 ? afastados[0] : union(afastados);
+        if (furos) corpo = subtract(corpo, furos);
+        const malha = N.malha(corpo);
+        if (!malha.tri.length) throw new Error('A peça ficou vazia depois de recortar os furos.');
+        const abertas = arestasSoltas(malha.tri);
+        if (!melhor || abertas < melhor.abertas) melhor = { malha, corpo, abertas, tentativas: tentativa + 1 };
+        if (!abertas || corpos.length === 1) break;
+      }
+      return { vert: melhor.malha.vert, tri: melhor.malha.tri, volume: J.measurements.measureVolume(melhor.corpo), abertas: melhor.abertas, tentativas: melhor.tentativas, ms: Date.now() - t0 };
     }
     throw new Error('pedido desconhecido: ' + m.tipo);
   }

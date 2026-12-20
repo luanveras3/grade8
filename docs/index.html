@@ -6,7 +6,7 @@
     <title>Grade8 · Blocos</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="Grade8 · Blocos: criar peças compatíveis com LEGO&reg; Technic para impressão 3D. Baseado no Part Designer de Marian Kleineberg (licença MIT).">
-    <link rel="stylesheet" href="app.css?v=30110078c1" type="text/css" />
+    <link rel="stylesheet" href="app.css?v=53625f8354" type="text/css" />
 </head>
 <body>
     <div class="sidebar">
@@ -34,7 +34,7 @@
                 </select>
             </div>
             <div class="group">
-                <span class="measurementhint">Nome da peça</span>
+                <span class="measurementhint">Nome do projeto</span>
                 <input type="text" id="partName" placeholder="Sem nome">
             </div>
             <div class="group codigo">
@@ -43,22 +43,52 @@
                 <button id="paste-code" class="mini">Abrir</button>
             </div>
         </details>
-        <details id="partes" open>
-            <summary>Partes</summary>
-            <div id="lista-partes"></div>
-            <div class="part-buttons">
-                <button id="nova-blocos">+ Blocos</button>
-                <button id="nova-viga">+ Viga curva</button>
-                <button id="duplicar-parte">Duplicar</button>
-                <button id="apagar-parte" class="perigo">Apagar parte</button>
-                <button id="novo-projeto">Projeto novo</button>
+        <div class="abas" role="tablist">
+            <button id="aba-montagem" class="on" role="tab">Montagem</button>
+            <button id="aba-peca" role="tab">Editar peça</button>
+        </div>
+        <details id="assistente" open hidden>
+            <summary>Assistente (Claude)</summary>
+            <div id="ia-log" aria-live="polite"></div>
+            <textarea id="ia-texto" rows="2" placeholder="Ex.: cria uma viga de 5 furos com um pino na ponta e põe no furo 3 da base a 53°"></textarea>
+            <div class="ia-linha">
+                <label class="fineprint"><input type="checkbox" id="ia-imagem" checked> mandar a imagem da vista</label>
+                <button id="ia-limpar" class="mini">Limpar</button>
+                <button id="ia-enviar" class="principal">Enviar</button>
             </div>
-            <div class="group">
-                <span class="measurementhint">Nome da parte</span>
-                <input type="text" id="nome-parte" placeholder="Parte">
-            </div>
-            <div id="painel-encaixe"></div>
         </details>
+        <div id="painel-montagem">
+            <details open>
+                <summary>Peças (biblioteca)</summary>
+                <p class="passo">Crie suas peças e adicione no robô: toque em <b>Adicionar</b> e depois num furo ou pino do robô. A peça entra encaixada ali e vira parte do mesmo sólido.</p>
+                <div id="lista-moldes"></div>
+                <div class="part-buttons">
+                    <button id="nova-blocos">+ Peça de blocos</button>
+                    <button id="nova-viga">+ Viga curva</button>
+                </div>
+            </details>
+            <details open>
+                <summary>Robô</summary>
+                <div id="lista-robo"></div>
+                <div class="part-buttons"><button id="novo-projeto">Projeto novo</button></div>
+            </details>
+        </div>
+        <div id="painel-peca" hidden>
+            <details open>
+                <summary>Peça</summary>
+                <div class="group">
+                    <span class="measurementhint">Nome da peça</span>
+                    <input type="text" id="nome-molde" placeholder="Peça">
+                </div>
+                <p id="info-molde" class="fineprint"></p>
+                <div class="part-buttons">
+                    <button id="voltar-montagem" class="principal">✓ Pronto, voltar à montagem</button>
+                    <button id="duplicar-peca">Duplicar peça</button>
+                    <button id="apagar-peca" class="perigo">Apagar peça</button>
+                </div>
+                <p class="passo">Toque num bloco para levar o cursor até ele. Os botões de Salvar, aqui, salvam só esta peça.</p>
+            </details>
+        </div>
         <details id="painel-viga" open hidden>
             <summary>Viga curva</summary>
             <div id="corpo-viga"></div>
@@ -232,8 +262,8 @@
 
         <details open>
             <summary>Atalhos e créditos</summary>
-            <p>A peça é feita de <b>partes</b>. Cada parte de blocos tem a própria grade; uma parte pode ser presa num furo de outra e girada em qualquer ângulo. Na hora de salvar, as partes viram uma peça só e todos os furos são recortados de novo, para nenhum ficar tapado. A parte que você está editando aparece em verde.</p>
-            <p>Monte cada parte bloco a bloco: arraste as setas coloridas para mover o cursor e escolha o tipo de cada bloco. No computador: botão direito gira, Shift ou botão do meio arrasta, a roda dá zoom. No celular: um dedo gira, dois dedos dão zoom e arrastam.</p>
+            <p>O robô é montado com <b>peças da biblioteca</b>, encaixadas sempre num furo ou pino. Na hora de salvar, tudo vira um sólido só e todos os furos são recortados de novo, para nenhum ficar tapado.</p>
+            <p>Em <b>Editar peça</b>, monte a peça bloco a bloco: arraste as setas coloridas para mover o cursor e escolha o tipo de cada bloco. No computador: arrastar gira, Shift ou botão do meio arrasta a vista, a roda dá zoom. No celular: um dedo gira, dois dedos dão zoom e arrastam.</p>
             <p>
             <table>
                 <tr>
@@ -270,11 +300,12 @@
     </div>
     <div class="canvas-container">
         <canvas id="canvas"></canvas>
+        <div id="barra" hidden></div>
     </div>
     <div id="toast" role="status" aria-live="polite"></div>
     
     <script src="core.js?v=ce93c29968"></script>
-    <script src="motor.js?v=d9ab07292d&amp;c=ce93c29968"></script>
-    <script src="app.js?v=a75d901891"></script>
+    <script src="motor.js?v=c93be2d9ab&amp;c=ce93c29968"></script>
+    <script src="app.js?v=24aebcaed8"></script>
 </body>
 </html>

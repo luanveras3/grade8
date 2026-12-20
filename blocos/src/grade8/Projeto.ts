@@ -92,8 +92,19 @@ interface Encaixe {
 
 type TipoParte = "blocos" | "viga";
 
+// Peça da biblioteca (molde). As partes da montagem são cópias que apontam para um molde:
+// editar o molde muda todas as cópias.
+class Molde {
+	id: number;
+	nome: string;
+	tipo: TipoParte;
+	part: Part = null;
+	viga: any = null;
+}
+
 class Parte {
 	id: number;
+	molde: number = 0;
 	nome: string;
 	tipo: TipoParte;
 	part: Part = null;              // blocos
@@ -130,6 +141,8 @@ function furosDaViga(parte: Parte): Furo[] {
 
 class Projeto {
 	nome = "";
+	moldes: Molde[] = [];
+	proximoMolde = 1;
 	partes: Parte[] = [];
 	ativa: number = 0;
 	proximo = 1;
@@ -140,26 +153,55 @@ class Projeto {
 	}
 
 	ativaParte(): Parte {
-		return this.parte(this.ativa) || this.partes[0];
+		return this.parte(this.ativa) || this.partes[0] || null;
 	}
 
-	novaBlocos(nome: string, codigo: string): Parte {
+	molde(id: number): Molde {
+		for (const m of this.moldes) if (m.id == id) return m;
+		return null;
+	}
+
+	novoMolde(nome: string, tipo: TipoParte, codigoOuSpec: any): Molde {
+		const m = new Molde();
+		m.id = this.proximoMolde++;
+		m.nome = nome;
+		m.tipo = tipo;
+		if (tipo == "blocos") m.part = Part.fromString(codigoOuSpec); else m.viga = codigoOuSpec;
+		this.moldes.push(m);
+		return m;
+	}
+
+	// nova cópia de um molde na montagem
+	instanciar(m: Molde): Parte {
 		const p = new Parte();
 		p.id = this.proximo++;
-		p.nome = nome;
-		p.tipo = "blocos";
-		p.part = Part.fromString(codigo);
+		this.ligar(p, m);
+		const iguais = this.partes.filter(q => q.molde == m.id).length;
+		p.nome = m.nome + (iguais ? " #" + (iguais + 1) : "");
 		this.partes.push(p);
 		return p;
 	}
 
-	novaViga(nome: string, spec: any): Parte {
-		const p = new Parte();
-		p.id = this.proximo++;
+	ligar(p: Parte, m: Molde) {
+		p.molde = m.id;
+		p.tipo = m.tipo;
+		p.part = m.part;
+		p.viga = m.viga;
+	}
+
+	copiasDe(m: Molde): Parte[] {
+		return this.partes.filter(p => p.molde == m.id);
+	}
+
+	novaBlocos(nome: string, codigo: string): Parte {
+		const p = this.instanciar(this.novoMolde(nome, "blocos", codigo));
 		p.nome = nome;
-		p.tipo = "viga";
-		p.viga = spec;
-		this.partes.push(p);
+		return p;
+	}
+
+	novaViga(nome: string, spec: any): Parte {
+		const p = this.instanciar(this.novoMolde(nome, "viga", spec));
+		p.nome = nome;
 		return p;
 	}
 
@@ -197,11 +239,14 @@ class Projeto {
 
 	paraJSON(): any {
 		return {
-			v: 1, nome: this.nome, ativa: this.ativa,
+			v: 2, nome: this.nome, ativa: this.ativa,
+			moldes: this.moldes.map(m => ({
+				id: m.id, nome: m.nome, tipo: m.tipo,
+				blocos: m.tipo == "blocos" ? m.part.toString() : undefined,
+				viga: m.tipo == "viga" ? m.viga : undefined
+			})),
 			partes: this.partes.map(p => ({
-				id: p.id, nome: p.nome, tipo: p.tipo,
-				blocos: p.tipo == "blocos" ? p.part.toString() : undefined,
-				viga: p.tipo == "viga" ? p.viga : undefined,
+				id: p.id, nome: p.nome, molde: p.molde,
 				livre: { R: p.livre.R, t: p.livre.t },
 				encaixe: p.encaixe
 			}))
@@ -210,20 +255,45 @@ class Projeto {
 
 	static deJSON(d: any): Projeto {
 		const pr = new Projeto();
-		if (!d || !Array.isArray(d.partes) || !d.partes.length) throw new Error("projeto vazio");
-		for (const q of d.partes) {
-			const p = new Parte();
-			p.id = +q.id;
-			p.nome = String(q.nome || "Parte");
-			p.tipo = q.tipo == "viga" ? "viga" : "blocos";
-			if (p.tipo == "blocos") p.part = Part.fromString(String(q.blocos || ""));
-			else p.viga = q.viga;
+		if (!d || !Array.isArray(d.partes)) throw new Error("projeto vazio");
+		const lerLivre = (q: any, p: Parte) => {
 			if (q.livre && Array.isArray(q.livre.R) && q.livre.R.length == 9) p.livre = new Tr(q.livre.R.map(Number), q.livre.t.map(Number));
-			p.encaixe = q.encaixe || null;
-			pr.partes.push(p);
-			pr.proximo = Math.max(pr.proximo, p.id + 1);
+		};
+		if (d.v == 2) {
+			for (const q of d.moldes || []) {
+				const m = new Molde();
+				m.id = +q.id; m.nome = String(q.nome || "Peça"); m.tipo = q.tipo == "viga" ? "viga" : "blocos";
+				if (m.tipo == "blocos") m.part = Part.fromString(String(q.blocos || "")); else m.viga = q.viga;
+				pr.moldes.push(m);
+				pr.proximoMolde = Math.max(pr.proximoMolde, m.id + 1);
+			}
+			for (const q of d.partes) {
+				const m = pr.molde(+q.molde);
+				if (!m) continue;
+				const p = new Parte();
+				p.id = +q.id; p.nome = String(q.nome || m.nome);
+				pr.ligar(p, m);
+				lerLivre(q, p);
+				p.encaixe = q.encaixe || null;
+				pr.partes.push(p);
+				pr.proximo = Math.max(pr.proximo, p.id + 1);
+			}
+		} else {
+			// versão 1: cada parte vira uma peça da biblioteca
+			for (const q of d.partes) {
+				const tipo: TipoParte = q.tipo == "viga" ? "viga" : "blocos";
+				const m = pr.novoMolde(String(q.nome || "Peça"), tipo, tipo == "blocos" ? String(q.blocos || "") : q.viga);
+				const p = new Parte();
+				p.id = +q.id; p.nome = m.nome;
+				pr.ligar(p, m);
+				lerLivre(q, p);
+				p.encaixe = q.encaixe || null;
+				pr.partes.push(p);
+				pr.proximo = Math.max(pr.proximo, p.id + 1);
+			}
 		}
-		pr.ativa = pr.parte(+d.ativa) ? +d.ativa : pr.partes[0].id;
+		if (!pr.moldes.length) throw new Error("projeto vazio");
+		pr.ativa = pr.parte(+d.ativa) ? +d.ativa : (pr.partes.length ? pr.partes[0].id : 0);
 		pr.nome = String(d.nome || "");
 		return pr;
 	}
